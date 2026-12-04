@@ -1,0 +1,424 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profilul utilizatorului autentificat și preferințele sincronizate între sesiuni (monedă afișare, lecții finalizate).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID-ul unic Firebase Auth al proprietarului contului.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Adresa de e-mail verificată a utilizatorului (PII strict privată).",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Numele afișat al utilizatorului.",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "URL-ul fotografiei de profil.",
+          "maxLength": 500
+        },
+        "displayCurrency": {
+          "type": "string",
+          "enum": ["USD", "EUR", "RON"],
+          "description": "Moneda preferată pentru afișarea portofoliului."
+        },
+        "completedLessonIds": {
+          "type": "array",
+          "description": "Lista identificatorilor lecțiilor marcate ca finalizate (maxim 50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Momentul creării profilului (serverTimestamp)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Momentul ultimei actualizări a profilului (serverTimestamp)."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "photoURL",
+        "displayCurrency",
+        "completedLessonIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PortfolioTransaction": {
+      "title": "PortfolioTransaction",
+      "description": "Tranzacție individuală de cumpărare, vânzare, scindare (SPLIT) sau dividend în acțiuni (STOCK_DIVIDEND) aparținând unui utilizator.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identificatorul unic al tranzacției.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID-ul proprietarului tranzacției.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "portfolioId": {
+          "type": "string",
+          "description": "Identificatorul portofoliului din care face parte tranzacția.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ticker": {
+          "type": "string",
+          "description": "Simbolul bursier al instrumentului financiar.",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9.\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["BUY", "SELL", "SPLIT", "STOCK_DIVIDEND"],
+          "description": "Tipul operațiunii."
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Cantitatea de acțiuni sau multiplicatorul scindării."
+        },
+        "price": {
+          "type": "number",
+          "description": "Prețul unitar de execuție (0 pentru SPLIT / STOCK_DIVIDEND)."
+        },
+        "splitRatio": {
+          "type": "number",
+          "description": "Raportul de scindare (sau null dacă nu este scindare)."
+        },
+        "date": {
+          "type": "string",
+          "description": "Data tranzacției în format YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "commission": {
+          "type": "number",
+          "description": "Comisionul aferent tranzacției."
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD", "EUR", "RON"],
+          "description": "Moneda tranzacției."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Notițe opționale (șir vid dacă nu există).",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Momentul creării tranzacției (serverTimestamp)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Momentul ultimei actualizări a tranzacției (serverTimestamp)."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "portfolioId",
+        "ticker",
+        "type",
+        "quantity",
+        "price",
+        "splitRatio",
+        "date",
+        "commission",
+        "currency",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PriceAlert": {
+      "title": "PriceAlert",
+      "description": "Alertă de preț configurată de utilizator pentru un simbol bursier.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identificatorul unic al alertei.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID-ul proprietarului alertei.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ticker": {
+          "type": "string",
+          "description": "Simbolul bursier monitorizat.",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9.\\-]+$"
+        },
+        "condition": {
+          "type": "string",
+          "enum": [
+            "BELOW",
+            "ABOVE",
+            "DAILY_CHANGE",
+            "DIVIDEND_ANNOUNCED",
+            "EARNINGS_UPCOMING",
+            "ALLOCATION_DRIFT"
+          ],
+          "description": "Condiția de declanșare a alertei."
+        },
+        "targetPrice": {
+          "type": "number",
+          "description": "Pragul de preț țintă."
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD", "EUR", "RON"],
+          "description": "Moneda pragului de preț."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Indică dacă alerta este activă."
+        },
+        "note": {
+          "type": "string",
+          "description": "Notiță opțională a utilizatorului.",
+          "maxLength": 300
+        },
+        "acknowledgedAt": {
+          "type": "string",
+          "description": "Momentul confirmării notificării (sau null).",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Momentul creării alertei (serverTimestamp)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Momentul ultimei actualizări a alertei (serverTimestamp)."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ticker",
+        "condition",
+        "targetPrice",
+        "currency",
+        "active",
+        "note",
+        "acknowledgedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DecisionJournalEntry": {
+      "title": "DecisionJournalEntry",
+      "description": "Înregistrare în jurnalul de decizii atașată unei tranzacții (motiv, preț țintă, riscuri, emoție).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identificatorul unic al înregistrării (egal cu transactionId).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID-ul proprietarului înregistrării.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "transactionId": {
+          "type": "string",
+          "description": "Identificatorul tranzacției asociate.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Motivul deciziei de cumpărare sau vânzare.",
+          "maxLength": 500
+        },
+        "targetPrice": {
+          "type": "number",
+          "description": "Prețul țintă așteptat (sau null dacă nu este setat)."
+        },
+        "targetCurrency": {
+          "type": "string",
+          "enum": ["USD", "EUR", "RON"],
+          "description": "Moneda prețului țintă."
+        },
+        "risks": {
+          "type": "string",
+          "description": "Riscurile identificate la momentul tranzacției.",
+          "maxLength": 500
+        },
+        "emotion": {
+          "type": "string",
+          "enum": [
+            "calm_analitic",
+            "incredere_ridicata",
+            "fomo",
+            "panica",
+            "lacomie",
+            "indoiala",
+            "neutru"
+          ],
+          "description": "Starea emoțională dominantă în momentul execuției."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Momentul creării înregistrării (serverTimestamp)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Momentul ultimei actualizări a înregistrării (serverTimestamp)."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "transactionId",
+        "reason",
+        "targetPrice",
+        "targetCurrency",
+        "risks",
+        "emotion",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WatchlistItem": {
+      "title": "WatchlistItem",
+      "description": "Companie urmărită în Watchlist cu preț-țintă și notițe personale.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identificatorul unic al înregistrării (simbolul normalizat).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID-ul proprietarului înregistrării.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ticker": {
+          "type": "string",
+          "description": "Simbolul bursier urmărit.",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9.\\-]+$"
+        },
+        "targetPrice": {
+          "type": "number",
+          "description": "Prețul-țintă dorit (sau null)."
+        },
+        "targetCurrency": {
+          "type": "string",
+          "enum": ["USD", "EUR", "RON"],
+          "description": "Moneda prețului-țintă."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Notițe personale de analiză.",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Momentul adăugării în watchlist (serverTimestamp)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Momentul ultimei actualizări (serverTimestamp)."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ticker",
+        "targetPrice",
+        "targetCurrency",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Profilul privat și preferințele sincronizate ale utilizatorului autentificat."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": {
+        "$ref": "#/entities/PortfolioTransaction"
+      },
+      "description": "Subcolecția de tranzacții de portofoliu aparținând utilizatorului."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": {
+        "$ref": "#/entities/PriceAlert"
+      },
+      "description": "Subcolecția de alerte de preț aparținând utilizatorului."
+    },
+    "/users/{userId}/decisionJournals/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/DecisionJournalEntry"
+      },
+      "description": "Subcolecția de intrări ale jurnalului de decizii aparținând utilizatorului."
+    },
+    "/users/{userId}/watchlist/{itemId}": {
+      "schema": {
+        "$ref": "#/entities/WatchlistItem"
+      },
+      "description": "Subcolecția de companii din Watchlist aparținând utilizatorului."
+    }
+  }
+}

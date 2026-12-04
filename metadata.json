@@ -1,0 +1,6 @@
+{
+  "name": "InvestMind",
+  "description": "Platformă educativă pentru urmărirea portofoliului de acțiuni, analiza fundamentală a companiilor, dividende și asistență AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

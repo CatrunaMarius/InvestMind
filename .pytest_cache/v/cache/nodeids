@@ -1,0 +1,10 @@
+[
+  "backend/tests/test_cache_and_vault.py::test_crypto_vault_encrypts_api_keys_in_sqlite",
+  "backend/tests/test_cache_and_vault.py::test_layered_cache_persists_to_sqlite_and_respects_different_ttls",
+  "backend/tests/test_market_and_fallback.py::test_automatic_fallback_to_backup_provider_when_yfinance_fails",
+  "backend/tests/test_market_and_fallback.py::test_error_handling_invalid_ticker_not_found_and_rate_limit",
+  "backend/tests/test_market_and_fallback.py::test_market_endpoints_cache_and_null_missing_fields",
+  "backend/tests/test_portfolio_and_keys_api.py::test_ai_keys_endpoints_never_expose_plaintext",
+  "backend/tests/test_portfolio_and_keys_api.py::test_portfolio_crud_lifecycle",
+  "backend/tests/test_portfolio_and_keys_api.py::test_price_alerts_crud_lifecycle"
+]

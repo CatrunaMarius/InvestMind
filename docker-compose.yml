@@ -1,0 +1,60 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: investmind-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8000"
+      ALLOWED_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
+      SQLITE_DB_PATH: "/app/data/investmind.db"
+      INVESTMIND_ENCRYPTION_KEY: "${INVESTMIND_ENCRYPTION_KEY:-}"
+      FMP_API_KEY: "${FMP_API_KEY:-}"
+      ALPHA_VANTAGE_API_KEY: "${ALPHA_VANTAGE_API_KEY:-}"
+      FINNHUB_API_KEY: "${FINNHUB_API_KEY:-}"
+    volumes:
+      - investmind_backend_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: investmind-web
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: "production"
+      PORT: "3000"
+      PYTHON_BACKEND_URL: "http://backend:8000"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      ENCRYPTION_MASTER_KEY: "${ENCRYPTION_MASTER_KEY:-}"
+      INVESTMIND_VAULT_DIR: "/app/data"
+      FMP_API_KEY: "${FMP_API_KEY:-}"
+      ALPHA_VANTAGE_API_KEY: "${ALPHA_VANTAGE_API_KEY:-}"
+      FINNHUB_API_KEY: "${FINNHUB_API_KEY:-}"
+    volumes:
+      - investmind_web_data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  investmind_backend_data:
+  investmind_web_data:

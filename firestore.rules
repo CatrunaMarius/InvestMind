@@ -1,0 +1,520 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Helpers
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidCurrency(val) {
+      return val is string && val in ['USD', 'EUR', 'RON'];
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'email',
+        'displayName',
+        'photoURL',
+        'displayCurrency',
+        'completedLessonIds',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid',
+        'email',
+        'displayName',
+        'photoURL',
+        'displayCurrency',
+        'completedLessonIds',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == userId &&
+      data.uid == request.auth.uid &&
+      data.email is string &&
+      data.email.size() >= 3 &&
+      data.email.size() <= 254 &&
+      data.displayName is string &&
+      data.displayName.size() <= 120 &&
+      data.photoURL is string &&
+      data.photoURL.size() <= 500 &&
+      isValidCurrency(data.displayCurrency) &&
+      data.completedLessonIds is list &&
+      data.completedLessonIds.size() <= 50 &&
+      (
+        data.completedLessonIds.size() == 0 ||
+        (data.completedLessonIds[0] is string && data.completedLessonIds[0].size() >= 1 && data.completedLessonIds[0].size() <= 64)
+      ) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId, transactionId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'portfolioId',
+        'ticker',
+        'type',
+        'quantity',
+        'price',
+        'splitRatio',
+        'date',
+        'commission',
+        'currency',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'portfolioId',
+        'ticker',
+        'type',
+        'quantity',
+        'price',
+        'splitRatio',
+        'date',
+        'commission',
+        'currency',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == transactionId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.portfolioId) &&
+      data.ticker is string &&
+      data.ticker.size() >= 1 &&
+      data.ticker.size() <= 16 &&
+      data.ticker.matches('^[A-Z0-9.\\-]+$') &&
+      data.type is string &&
+      data.type in ['BUY', 'SELL', 'SPLIT', 'STOCK_DIVIDEND'] &&
+      data.quantity is number &&
+      data.quantity > 0 &&
+      data.quantity <= 1000000000 &&
+      data.price is number &&
+      data.price >= 0 &&
+      data.price <= 10000000 &&
+      (
+        (data.type in ['BUY', 'SELL'] && data.price > 0) ||
+        (data.type in ['SPLIT', 'STOCK_DIVIDEND'])
+      ) &&
+      (
+        data.splitRatio == null ||
+        (data.splitRatio is number && data.splitRatio > 0 && data.splitRatio <= 10000)
+      ) &&
+      data.date is string &&
+      data.date.size() == 10 &&
+      data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+      data.commission is number &&
+      data.commission >= 0 &&
+      data.commission <= 1000000 &&
+      isValidCurrency(data.currency) &&
+      data.notes is string &&
+      data.notes.size() <= 300 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPriceAlert(data, userId, alertId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'ticker',
+        'condition',
+        'targetPrice',
+        'currency',
+        'active',
+        'note',
+        'acknowledgedAt',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'ticker',
+        'condition',
+        'targetPrice',
+        'currency',
+        'active',
+        'note',
+        'acknowledgedAt',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == alertId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.ticker is string &&
+      data.ticker.size() >= 1 &&
+      data.ticker.size() <= 16 &&
+      data.ticker.matches('^[A-Z0-9.\\-]+$') &&
+      data.condition is string &&
+      data.condition in [
+        'BELOW',
+        'ABOVE',
+        'DAILY_CHANGE',
+        'DIVIDEND_ANNOUNCED',
+        'EARNINGS_UPCOMING',
+        'ALLOCATION_DRIFT'
+      ] &&
+      data.targetPrice is number &&
+      data.targetPrice > 0 &&
+      data.targetPrice <= 10000000 &&
+      isValidCurrency(data.currency) &&
+      data.active is bool &&
+      data.note is string &&
+      data.note.size() <= 300 &&
+      (
+        data.acknowledgedAt == null ||
+        (data.acknowledgedAt is string && data.acknowledgedAt.size() <= 64)
+      ) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDecisionJournal(data, userId, entryId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'transactionId',
+        'reason',
+        'targetPrice',
+        'targetCurrency',
+        'risks',
+        'emotion',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'transactionId',
+        'reason',
+        'targetPrice',
+        'targetCurrency',
+        'risks',
+        'emotion',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == entryId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.transactionId) &&
+      data.transactionId == entryId &&
+      data.reason is string &&
+      data.reason.size() <= 500 &&
+      (
+        data.targetPrice == null ||
+        (data.targetPrice is number && data.targetPrice > 0 && data.targetPrice <= 10000000)
+      ) &&
+      isValidCurrency(data.targetCurrency) &&
+      data.risks is string &&
+      data.risks.size() <= 500 &&
+      data.emotion is string &&
+      data.emotion in [
+        'calm_analitic',
+        'incredere_ridicata',
+        'fomo',
+        'panica',
+        'lacomie',
+        'indoiala',
+        'neutru'
+      ] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidWatchlistItem(data, userId, itemId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'ticker',
+        'targetPrice',
+        'targetCurrency',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'ticker',
+        'targetPrice',
+        'targetCurrency',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == itemId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.ticker is string &&
+      data.ticker.size() >= 1 &&
+      data.ticker.size() <= 16 &&
+      data.ticker.matches('^[A-Z0-9.\\-]+$') &&
+      (
+        data.targetPrice == null ||
+        (data.targetPrice is number && data.targetPrice > 0 && data.targetPrice <= 10000000)
+      ) &&
+      isValidCurrency(data.targetCurrency) &&
+      data.notes is string &&
+      data.notes.size() <= 500 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 4. User Profile Collection (PII isolated strictly to owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayCurrency', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['completedLessonIds', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayCurrency', 'completedLessonIds', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // 5. Portfolio Transactions Subcollection (Master Gate checks parent user doc)
+      match /transactions/{transactionId} {
+        allow get: if isValidId(userId) &&
+          isValidId(transactionId) &&
+          isOwner(userId) &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow list: if isValidId(userId) &&
+          isOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(transactionId) &&
+          isOwner(userId) &&
+          isValidTransaction(incoming(), userId, transactionId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)) &&
+          getAfter(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if isValidId(userId) &&
+          isValidId(transactionId) &&
+          isOwner(userId) &&
+          isValidTransaction(incoming(), userId, transactionId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'portfolioId',
+            'ticker',
+            'type',
+            'quantity',
+            'price',
+            'splitRatio',
+            'date',
+            'commission',
+            'currency',
+            'notes',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) &&
+          isValidId(transactionId) &&
+          isOwner(userId) &&
+          existing().ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+      }
+
+      // 6. Price Alerts Subcollection (Master Gate checks parent user doc)
+      match /alerts/{alertId} {
+        allow get: if isValidId(userId) &&
+          isValidId(alertId) &&
+          isOwner(userId) &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow list: if isValidId(userId) &&
+          isOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(alertId) &&
+          isOwner(userId) &&
+          isValidPriceAlert(incoming(), userId, alertId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)) &&
+          getAfter(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if isValidId(userId) &&
+          isValidId(alertId) &&
+          isOwner(userId) &&
+          isValidPriceAlert(incoming(), userId, alertId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'ticker',
+            'condition',
+            'targetPrice',
+            'currency',
+            'active',
+            'note',
+            'acknowledgedAt',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) &&
+          isValidId(alertId) &&
+          isOwner(userId) &&
+          existing().ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+      }
+
+      // 7. Decision Journals Subcollection (Master Gate checks parent user doc)
+      match /decisionJournals/{entryId} {
+        allow get: if isValidId(userId) &&
+          isValidId(entryId) &&
+          isOwner(userId) &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow list: if isValidId(userId) &&
+          isOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(entryId) &&
+          isOwner(userId) &&
+          isValidDecisionJournal(incoming(), userId, entryId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)) &&
+          getAfter(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if isValidId(userId) &&
+          isValidId(entryId) &&
+          isOwner(userId) &&
+          isValidDecisionJournal(incoming(), userId, entryId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().transactionId == existing().transactionId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'reason',
+            'targetPrice',
+            'targetCurrency',
+            'risks',
+            'emotion',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) &&
+          isValidId(entryId) &&
+          isOwner(userId) &&
+          existing().ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+      }
+
+      // 8. Watchlist Subcollection (Master Gate checks parent user doc)
+      match /watchlist/{itemId} {
+        allow get: if isValidId(userId) &&
+          isValidId(itemId) &&
+          isOwner(userId) &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow list: if isValidId(userId) &&
+          isOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(itemId) &&
+          isOwner(userId) &&
+          isValidWatchlistItem(incoming(), userId, itemId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)) &&
+          getAfter(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if isValidId(userId) &&
+          isValidId(itemId) &&
+          isOwner(userId) &&
+          isValidWatchlistItem(incoming(), userId, itemId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().ticker == existing().ticker &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'targetPrice',
+            'targetCurrency',
+            'notes',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) &&
+          isValidId(itemId) &&
+          isOwner(userId) &&
+          existing().ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+      }
+    }
+  }
+}
