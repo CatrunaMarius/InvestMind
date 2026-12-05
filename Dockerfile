@@ -14,15 +14,16 @@ ENV NODE_ENV=production
 ENV PORT=3000
 ENV INVESTMIND_VAULT_DIR=/app/data
 
-# Păstrăm dependențele runtime + tsx pentru server.ts, cu utilizator non-root
+# Păstrăm dependențele runtime + tsx pentru server.ts, cu utilizator non-root (UID 1000)
 COPY --from=builder /app/package.json /app/package-lock.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server.ts ./server.ts
 COPY --from=builder /app/tsconfig.json ./tsconfig.json
+COPY --from=builder /app/firebase-applet-config.json ./firebase-applet-config.json
 COPY --from=builder /app/src/server ./src/server
 
-RUN mkdir -p /app/data && chown -R node:node /app
+RUN mkdir -p /app/data /app/auth && chown -R node:node /app
 USER node
 
 EXPOSE 3000

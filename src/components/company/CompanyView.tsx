@@ -52,6 +52,7 @@ import {
 import { ExplanationTrigger } from '../common/ExplanationTrigger';
 import { SourceAttribution } from '../common/SourceAttribution';
 import { CompanyAiInsights } from './CompanyAiInsights';
+import { CompanyDividendSafetyCard } from './CompanyDividendSafetyCard';
 import { CompanyEstimatesAndPeers } from './CompanyEstimatesAndPeers';
 import { CompanyFactorGrades } from './CompanyFactorGrades';
 import { CompanyIntrinsicValue } from './CompanyIntrinsicValue';
@@ -770,40 +771,12 @@ export function CompanyView({
             </div>
           </section>
 
-          {/* Istoric scurt dividende companie */}
-          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                    Profil rapid dividende — {company.ticker}
-                  </h2>
-                  <ExplanationTrigger
-                    termId="dividendYield"
-                    label="Randament dividend"
-                    valueText={
-                      company.dividend.paysDividend && company.dividend.yieldPercent !== null
-                        ? formatPercent(company.dividend.yieldPercent, 2)
-                        : '0,00%'
-                    }
-                    onExplain={onExplain}
-                  />
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {company.dividend.paysDividend
-                    ? `Plată ${company.dividend.frequency?.toLowerCase()} · Următoarea dată ex-dividend: ${formatDateRo(company.dividend.nextExDate)}`
-                    : 'Această companie nu plătește dividende în prezent.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenDividends}
-                className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
-              >
-                Vezi scorul de siguranță și simulatorul DRIP →
-              </button>
-            </div>
-          </section>
+          {/* Card Scor Siguranță a Dividendului */}
+          <CompanyDividendSafetyCard
+            company={company}
+            onOpenDividends={onOpenDividends}
+            onExplain={onExplain}
+          />
 
           {/* Știri recente pe companie cu rezumat AI, sentiment și link către sursă */}
           <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">

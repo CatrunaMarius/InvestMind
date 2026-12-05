@@ -15,6 +15,11 @@ import {
   type VaultProviderId,
 } from '../../services/security/vaultClient';
 import { saveEncryptedApiKey, deleteEncryptedApiKey } from '../../services/storage/fastApiRepo';
+import {
+  clearLocalSessionToken,
+  hasLocalSessionToken,
+  verifyAndUnlockLocalSession,
+} from '../../services/security/authClient';
 import { validateLocalAiEndpointUrl } from '../../utils/urlSanitizer';
 
 interface AiSettingsModalProps {
@@ -22,6 +27,7 @@ interface AiSettingsModalProps {
   settings: AiSettings;
   serverGeminiAvailable: boolean;
   pythonBackendActive?: boolean;
+  accountEmail?: string | null;
   onClose: () => void;
   onSave: (next: AiSettings) => void;
 }
@@ -46,11 +52,14 @@ export function AiSettingsModal({
   settings,
   serverGeminiAvailable,
   pythonBackendActive = false,
+  accountEmail,
   onClose,
   onSave,
 }: AiSettingsModalProps) {
   const [draft, setDraft] = useState<AiSettings>(settings);
   const [pendingKeyInput, setPendingKeyInput] = useState('');
+  const [localTokenInput, setLocalTokenInput] = useState('');
+  const [localSessionUnlocked, setLocalSessionUnlocked] = useState(hasLocalSessionToken());
   const [vaultStatuses, setVaultStatuses] = useState<Partial<Record<VaultProviderId, VaultKeyStatus>>>({});
   const [selectedMarketVault, setSelectedMarketVault] = useState<VaultProviderId>('fmp');
   const [marketKeyInput, setMarketKeyInput] = useState('');
@@ -76,9 +85,16 @@ export function AiSettingsModal({
     setDraft(settings);
     setPendingKeyInput('');
     setMarketKeyInput('');
+    setLocalTokenInput('');
+    const unlocked = hasLocalSessionToken();
+    setLocalSessionUnlocked(unlocked);
     setStatusMessage(null);
-    refreshVaultStatuses();
-  }, [open, settings]);
+    if (accountEmail || unlocked) {
+      refreshVaultStatuses();
+    } else {
+      setVaultStatuses({});
+    }
+  }, [open, settings, accountEmail]);
 
   if (!open) return null;
 
@@ -221,6 +237,40 @@ export function AiSettingsModal({
     }
   };
 
+  const handleUnlockLocalSession = async () => {
+    const trimmed = localTokenInput.trim();
+    if (!trimmed) return;
+    setSavingVault(true);
+    setStatusMessage(null);
+    try {
+      await verifyAndUnlockLocalSession(trimmed);
+      setLocalSessionUnlocked(true);
+      setLocalTokenInput('');
+      refreshVaultStatuses();
+      setStatusMessage({
+        type: 'ok',
+        text: 'Sesiunea locală a fost autentificată (token păstrat exclusiv în memoria curentă).',
+      });
+    } catch (err) {
+      setStatusMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Token local invalid.',
+      });
+    } finally {
+      setSavingVault(false);
+    }
+  };
+
+  const handleLockLocalSession = () => {
+    clearLocalSessionToken();
+    setLocalSessionUnlocked(false);
+    setVaultStatuses({});
+    setStatusMessage({
+      type: 'ok',
+      text: 'Tokenul local a fost șters din memoria browserului.',
+    });
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
@@ -230,10 +280,10 @@ export function AiSettingsModal({
       onClick={onClose}
     >
       <div
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <div>
             <h2 id="ai-settings-title" className="text-base font-semibold">
               Setări furnizori AI &amp; Seif criptat chei API
@@ -252,20 +302,80 @@ export function AiSettingsModal({
           </button>
         </div>
 
-        {statusMessage ? (
-          <div
-            role="status"
-            className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
-              statusMessage.type === 'ok'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200'
-                : 'border-red-200 bg-red-50 text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200'
-            }`}
-          >
-            {statusMessage.text}
-          </div>
-        ) : null}
+        <form onSubmit={(e) => void handleSave(e)} className="flex min-h-0 flex-1 flex-col">
+          <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
+            {statusMessage ? (
+              <div
+                role="status"
+                className={`rounded-lg border px-3 py-2 text-xs ${
+                  statusMessage.type === 'ok'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200'
+                    : 'border-red-200 bg-red-50 text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200'
+                }`}
+              >
+                {statusMessage.text}
+              </div>
+            ) : null}
 
-        <form onSubmit={(e) => void handleSave(e)} className="mt-3.5 space-y-3.5">
+            {/* Secțiune autentificare API (Mod cont Firebase sau Token local din data/) */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  Autentificare API server (/api/ai, seif, FastAPI)
+                </span>
+                <span className="font-mono text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  {accountEmail
+                    ? `Cont Google (${accountEmail})`
+                    : localSessionUnlocked
+                      ? 'Mod local deblocat'
+                      : 'Necesită autentificare'}
+                </span>
+              </div>
+              {accountEmail ? (
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Cererile către server sunt autentificate automat cu tokenul Firebase ID al contului tău.
+                </p>
+              ) : (
+                <div className="mt-2 space-y-2">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    În mod local fără cont Google, introdu tokenul generat la pornire în{' '}
+                    <code className="font-mono">data/.investmind-local.token</code> (nu se salvează în localStorage).
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      aria-label="Token local de acces server"
+                      value={localTokenInput}
+                      onChange={(e) => setLocalTokenInput(e.target.value)}
+                      placeholder={
+                        localSessionUnlocked
+                          ? 'Sesiune locală activă în memorie'
+                          : 'Lipește tokenul Bearer local...'
+                      }
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingVault || !localTokenInput.trim()}
+                      onClick={() => void handleUnlockLocalSession()}
+                      className="shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-700"
+                    >
+                      Deblochează
+                    </button>
+                    {localSessionUnlocked ? (
+                      <button
+                        type="button"
+                        onClick={handleLockLocalSession}
+                        className="shrink-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        Blochează
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              )}
+            </div>
           <div>
             <label htmlFor="ai-provider-select" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
               Furnizor activ
@@ -510,7 +620,9 @@ export function AiSettingsModal({
             </span>
           </div>
 
-          <div className="flex justify-end gap-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+          </div>
+
+          <div className="flex shrink-0 justify-end gap-3 border-t border-slate-200 px-5 py-3 dark:border-slate-800">
             <button
               type="button"
               onClick={onClose}

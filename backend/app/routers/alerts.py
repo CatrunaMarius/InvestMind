@@ -1,10 +1,10 @@
-"""Rute CRUD pentru alertele de preț stocate în SQLite."""
+"""Rute CRUD pentru alertele de preț stocate în SQLite, izolate pe utilizatorul autentificat."""
 from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.db.database import SQLiteDatabase
 from app.models.schemas import (
@@ -12,6 +12,7 @@ from app.models.schemas import (
     PriceAlertRecord,
     PriceAlertUpdate,
 )
+from app.security.auth import AuthenticatedUser, require_authenticated_user
 
 router = APIRouter(prefix="/alerts", tags=["Alerte prețuri"])
 
@@ -37,7 +38,7 @@ def _row_to_record(row) -> PriceAlertRecord:
 
 @router.get("", response_model=list[PriceAlertRecord])
 def list_alerts(
-    owner_id: str = Query(default="default", min_length=1, max_length=128),
+    user: AuthenticatedUser = Depends(require_authenticated_user),
     db: SQLiteDatabase = Depends(get_db),
 ) -> list[PriceAlertRecord]:
     with db.connection() as conn:
@@ -48,7 +49,7 @@ def list_alerts(
             WHERE owner_id = ?
             ORDER BY created_at DESC
             """,
-            (owner_id,),
+            (user.owner_id,),
         ).fetchall()
     return [_row_to_record(r) for r in rows]
 
@@ -56,6 +57,7 @@ def list_alerts(
 @router.post("", response_model=PriceAlertRecord, status_code=status.HTTP_201_CREATED)
 def create_alert(
     payload: PriceAlertCreate,
+    user: AuthenticatedUser = Depends(require_authenticated_user),
     db: SQLiteDatabase = Depends(get_db),
 ) -> PriceAlertRecord:
     alert_id = (payload.id or f"alert-{uuid.uuid4().hex[:12]}").strip()
@@ -78,7 +80,7 @@ def create_alert(
             """,
             (
                 alert_id,
-                payload.owner_id,
+                user.owner_id,
                 payload.ticker,
                 payload.condition,
                 payload.target_price,
@@ -90,8 +92,8 @@ def create_alert(
             ),
         )
         row = conn.execute(
-            "SELECT * FROM price_alerts WHERE id = ?",
-            (alert_id,),
+            "SELECT * FROM price_alerts WHERE id = ? AND owner_id = ?",
+            (alert_id, user.owner_id),
         ).fetchone()
     return _row_to_record(row)
 
@@ -100,7 +102,7 @@ def create_alert(
 def update_alert(
     alert_id: str,
     payload: PriceAlertUpdate,
-    owner_id: str = Query(default="default", min_length=1, max_length=128),
+    user: AuthenticatedUser = Depends(require_authenticated_user),
     db: SQLiteDatabase = Depends(get_db),
 ) -> PriceAlertRecord:
     with db.connection() as conn:
@@ -125,7 +127,7 @@ def update_alert(
                 payload.note,
                 payload.acknowledged_at,
                 alert_id,
-                owner_id,
+                user.owner_id,
             ),
         )
         if cur.rowcount == 0:
@@ -134,8 +136,8 @@ def update_alert(
                 detail=f"Alerta {alert_id} nu a fost găsită.",
             )
         row = conn.execute(
-            "SELECT * FROM price_alerts WHERE id = ?",
-            (alert_id,),
+            "SELECT * FROM price_alerts WHERE id = ? AND owner_id = ?",
+            (alert_id, user.owner_id),
         ).fetchone()
     return _row_to_record(row)
 
@@ -143,13 +145,13 @@ def update_alert(
 @router.delete("/{alert_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_alert(
     alert_id: str,
-    owner_id: str = Query(default="default", min_length=1, max_length=128),
+    user: AuthenticatedUser = Depends(require_authenticated_user),
     db: SQLiteDatabase = Depends(get_db),
 ) -> None:
     with db.connection() as conn:
         cur = conn.execute(
             "DELETE FROM price_alerts WHERE id = ? AND owner_id = ?",
-            (alert_id, owner_id),
+            (alert_id, user.owner_id),
         )
         if cur.rowcount == 0:
             raise HTTPException(

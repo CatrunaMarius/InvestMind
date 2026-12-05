@@ -85,6 +85,7 @@ export interface CompanyProfile {
   assetType?: AssetType;
   exchange: string;
   sector: string;
+  industry?: string;
   country: string;
   currency: CurrencyCode;
   descriptionRo: string;
@@ -1216,6 +1217,213 @@ export interface WhatIfAddResult {
     newOrWorsenedWarnings: string[];
   };
 }
+
+export interface Next12MonthDividendItem {
+  ticker: string;
+  companyName: string;
+  country: string;
+  grossAmountDisplay: number;
+  taxAmountDisplay: number;
+  commissionAmountDisplay: number;
+  netAmountDisplay: number;
+}
+
+export interface Next12MonthDividendPoint {
+  monthOffset: number; // 1..12
+  year: number;
+  monthIndex: number; // 1..12
+  monthKey: string; // YYYY-MM
+  shortLabel: string; // ex: 'Ian 27'
+  fullLabel: string; // ex: 'Ianuarie 2027'
+  grossAmountDisplay: number;
+  taxAmountDisplay: number;
+  commissionAmountDisplay: number;
+  netAmountDisplay: number;
+  cumulativeGrossDisplay: number;
+  cumulativeNetDisplay: number;
+  items: Next12MonthDividendItem[];
+}
+
+export interface Next12MonthsDividendProjection {
+  startMonthKey: string;
+  months: Next12MonthDividendPoint[];
+  totalGross12M: number;
+  totalTax12M: number;
+  totalCommission12M: number;
+  totalNet12M: number;
+  averageMonthlyGross: number;
+  averageMonthlyNet: number;
+  peakMonth: {
+    label: string;
+    netAmountDisplay: number;
+    grossAmountDisplay: number;
+  } | null;
+}
+
+export type MarketDropShockMode = 'uniform' | 'beta_adjusted';
+
+export interface MarketDropPositionImpact {
+  ticker: string;
+  companyName: string;
+  sector: string;
+  betaUsed: number;
+  betaAvailable: boolean;
+  appliedDropPercent: number;
+  valueBefore: number;
+  valueAfter: number;
+  lossValue: number;
+  weightBeforePercent: number;
+  weightAfterPercent: number;
+}
+
+export interface MarketDropPortfolioSnapshot {
+  investedValue: number;
+  cashValue: number;
+  totalWealthValue: number;
+  equityAllocationPercent: number;
+  cashAllocationPercent: number;
+}
+
+export interface MarketDropSimulationResult {
+  dropPercent: number;
+  shockMode: MarketDropShockMode;
+  before: MarketDropPortfolioSnapshot;
+  after: MarketDropPortfolioSnapshot;
+  investedDropPercent: number;
+  totalWealthDropPercent: number;
+  investedLossValue: number;
+  cashAllocationDeltaPp: number;
+  positions: MarketDropPositionImpact[];
+}
+
+export type DividendYieldHeatmapTier = 'none' | 'low' | 'moderate' | 'high' | 'very_high';
+
+export interface DividendYieldHeatmapItem {
+  ticker: string;
+  companyName: string;
+  sector: string;
+  country: string;
+  currentYieldPercent: number | null;
+  yieldOnCostPercent: number | null;
+  weightPercent: number;
+  marketValueDisplay: number;
+  annualGrossDisplay: number;
+  annualNetDisplay: number;
+  incomeSharePercent: number;
+  tier: DividendYieldHeatmapTier;
+}
+
+export interface DividendYieldHeatmapSummary {
+  items: DividendYieldHeatmapItem[];
+  weightedAvgYieldPercent: number;
+  topYieldAsset: DividendYieldHeatmapItem | null;
+  topIncomeAsset: DividendYieldHeatmapItem | null;
+  payingCount: number;
+  nonPayingCount: number;
+  totalAnnualNetDisplay: number;
+}
+
+export interface DividendPatternDateMarker {
+  id: string;
+  date: string; // YYYY-MM-DD
+  year: number;
+  monthIndex: number; // 1..12
+  dayOfMonth: number; // 1..31
+  type: 'ex_dividend' | 'payment';
+  ticker: string;
+  companyName: string;
+  country: string;
+  estimatedGrossDisplay: number;
+  estimatedNetDisplay: number;
+  basisRo: string;
+  historicalRefDate: string | null;
+  confidence: 'anuntat' | 'istoric';
+}
+
+export interface PortfolioDripHoldingResult {
+  ticker: string;
+  companyName: string;
+  paysDividend: boolean;
+  currentPriceDisplay: number;
+  initialShares: number;
+  finalSharesWithDrip: number;
+  addedSharesFromDrip: number;
+  payoutsPerYear: number;
+  effectiveYieldPercent: number;
+  initialValueDisplay: number;
+  finalValueWithoutDrip: number;
+  finalValueWithDrip: number;
+  dripCompoundBonusDisplay: number;
+  dripCompoundBonusPercent: number;
+  initialAnnualDividendDisplay: number;
+  finalAnnualDividendWithDripDisplay: number;
+}
+
+export interface PortfolioDripSimulationResult {
+  years: number;
+  includeTaxesAndFees: boolean;
+  annualPriceGrowthPercent: number;
+  annualDividendGrowthPercent: number;
+  initialPortfolioValue: number;
+  finalWithoutDripValue: number;
+  finalWithDripValue: number;
+  dripCompoundBonusValue: number;
+  dripCompoundBonusPercent: number;
+  initialAnnualDividend: number;
+  finalAnnualDividendWithDrip: number;
+  payingHoldingsCount: number;
+  nonPayingHoldingsCount: number;
+  yearlyRows: DripYearRow[];
+  holdings: PortfolioDripHoldingResult[];
+}
+
+export interface IndustryExposureItem {
+  industry: string;
+  sector: string;
+  valueDisplay: number;
+  weightPercent: number;
+  tickers: string[];
+}
+
+export interface SectorExposureNode {
+  sector: string;
+  valueDisplay: number;
+  weightPercent: number;
+  exceedsLimit: boolean;
+  isTopConcentration: boolean;
+  industries: IndustryExposureItem[];
+  tickers: string[];
+}
+
+export interface SectorIndustryExposureSummary {
+  totalValueDisplay: number;
+  sectorCount: number;
+  industryCount: number;
+  hhiScore: number;
+  effectiveSectors: number;
+  diversificationRating:
+    | 'Bine diversificat'
+    | 'Diversificare moderată'
+    | 'Concentrare ridicată'
+    | 'Fără date';
+  maxSectorLimitPercent: number;
+  overweightSectorsCount: number;
+  topSector: SectorExposureNode | null;
+  topIndustry: IndustryExposureItem | null;
+  sectors: SectorExposureNode[];
+  industries: IndustryExposureItem[];
+}
+
+export interface TreemapRect<T = unknown> {
+  item: T;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+
+
 
 
 

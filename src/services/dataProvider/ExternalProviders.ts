@@ -8,6 +8,7 @@
  * Toate folosesc cache TTL, rate-limiting și tratare explicită a erorilor fără a inventa date.
  */
 import type { CompanyProfile } from '../../types/finance';
+import { authorizedFetch } from '../security/authClient';
 import { RateLimitGuard, TtlCache } from './cacheAndRateLimit';
 import {
   DataProviderError,
@@ -20,7 +21,7 @@ async function fetchWithTimeout(url: string, timeoutMs = 6000): Promise<Response
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { signal: controller.signal });
+    return await authorizedFetch(url, { signal: controller.signal });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new DataProviderError(

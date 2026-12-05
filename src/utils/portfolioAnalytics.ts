@@ -16,6 +16,11 @@ import type {
   ConcentrationThresholds,
   CorrelationMatrix,
   CurrencyCode,
+  IndustryExposureItem,
+  MarketDropPortfolioSnapshot,
+  MarketDropPositionImpact,
+  MarketDropShockMode,
+  MarketDropSimulationResult,
   MonteCarloSummary,
   MonteCarloYearPoint,
   PortfolioSummary,
@@ -23,8 +28,12 @@ import type {
   RebalanceRow,
   ReturnMetrics,
   RiskMetrics,
+  SectorExposureNode,
+  SectorIndustryExposureSummary,
   Transaction,
+  TreemapRect,
 } from '../types/finance';
+import { BENCHMARKS } from '../data/benchmarks';
 import { convertCurrency } from './portfolioCalc';
 
 const MS_PER_DAY = 86_400_000;
@@ -808,3 +817,371 @@ export function runMonteCarloSimulation(params: {
     totalContributed: last.contributed,
   };
 }
+
+/**
+ * Calculează Beta istoric (1A) al unei poziții individuale față de benchmark-ul selectat.
+ * Returnează null dacă istoricul de preț este insuficient.
+ */
+export function calculatePositionBeta(
+  company: CompanyProfile | undefined,
+  benchmark: BenchmarkDefinition = BENCHMARKS.SP500,
+): number | null {
+  if (!company) return null;
+  const priceSeries = company.priceHistory['1A'];
+  const benchSeries = benchmark.history1Y;
+  if (!priceSeries || priceSeries.length < 4 || benchSeries.length < 4) {
+    return null;
+  }
+
+  const dates = Array.from(
+    new Set([...priceSeries.map((p) => p.date), ...benchSeries.map((p) => p.date)]),
+  ).sort();
+  if (dates.length < 4) return null;
+
+  const assetReturns: number[] = [];
+  const benchReturns: number[] = [];
+
+  for (let i = 1; i < dates.length; i++) {
+    const pPrev = findPriceAtOrBefore(priceSeries, dates[i - 1], company.currentPrice);
+    const pCurr = findPriceAtOrBefore(priceSeries, dates[i], company.currentPrice);
+    const bPrev = findPriceAtOrBefore(benchSeries, dates[i - 1], benchSeries[0].close);
+    const bCurr = findPriceAtOrBefore(benchSeries, dates[i], benchSeries[0].close);
+    if (pPrev > 0 && bPrev > 0) {
+      assetReturns.push(pCurr / pPrev - 1);
+      benchReturns.push(bCurr / bPrev - 1);
+    }
+  }
+
+  if (assetReturns.length < 3) return null;
+  const n = assetReturns.length;
+  const meanA = assetReturns.reduce((s, r) => s + r, 0) / n;
+  const meanB = benchReturns.reduce((s, r) => s + r, 0) / n;
+
+  let cov = 0;
+  let varB = 0;
+  for (let i = 0; i < n; i++) {
+    cov += (assetReturns[i] - meanA) * (benchReturns[i] - meanB);
+    varB += Math.pow(benchReturns[i] - meanB, 2);
+  }
+  if (varB <= 1e-12) return null;
+  const rawBeta = cov / varB;
+  return Number(Math.max(0.15, Math.min(2.5, rawBeta)).toFixed(2));
+}
+
+/**
+ * Simulează impactul unei scăderi ipotetice a pieței (ex: -10%, -20%, -30%)
+ * asupra valorii totale a portofoliului, a pozițiilor individuale și a alocării de numerar (cash %).
+ */
+export function simulateMarketDropScenario(params: {
+  summary: PortfolioSummary;
+  companiesByTicker: Record<string, CompanyProfile>;
+  dropPercent: number;
+  currentCashDisplay: number;
+  shockMode?: MarketDropShockMode;
+  benchmark?: BenchmarkDefinition;
+}): MarketDropSimulationResult {
+  const {
+    summary,
+    companiesByTicker,
+    dropPercent,
+    currentCashDisplay,
+    shockMode = 'uniform',
+    benchmark = BENCHMARKS.SP500,
+  } = params;
+
+  const rawMagnitude = Number.isFinite(dropPercent) ? Math.abs(dropPercent) : 0;
+  const dropMagnitude = Math.min(100, Math.max(0, rawMagnitude));
+  const safeCash = Math.max(0, Number.isFinite(currentCashDisplay) ? currentCashDisplay : 0);
+
+  const investedBefore = Math.max(0, summary.totalValue);
+  const totalWealthBefore = investedBefore + safeCash;
+  const beforeCashAlloc =
+    totalWealthBefore > 0 ? Number(((safeCash / totalWealthBefore) * 100).toFixed(2)) : 0;
+  const before: MarketDropPortfolioSnapshot = {
+    investedValue: Number(investedBefore.toFixed(2)),
+    cashValue: Number(safeCash.toFixed(2)),
+    totalWealthValue: Number(totalWealthBefore.toFixed(2)),
+    equityAllocationPercent:
+      totalWealthBefore > 0 ? Number((100 - beforeCashAlloc).toFixed(2)) : 0,
+    cashAllocationPercent: beforeCashAlloc,
+  };
+
+  const preliminary = summary.positions.map((pos) => {
+    const comp = companiesByTicker[pos.ticker];
+    const computedBeta =
+      shockMode === 'beta_adjusted' ? calculatePositionBeta(comp, benchmark) : null;
+    const betaAvailable = shockMode === 'uniform' ? true : computedBeta !== null;
+    const betaUsed = shockMode === 'beta_adjusted' ? (computedBeta ?? 1) : 1;
+
+    const appliedDropMag = Math.min(100, Math.max(0, dropMagnitude * betaUsed));
+    const valueBefore = Math.max(0, pos.marketValueDisplay);
+    const valueAfter = valueBefore * (1 - appliedDropMag / 100);
+    const lossValue = valueAfter - valueBefore;
+
+    return {
+      ticker: pos.ticker,
+      companyName: pos.companyName,
+      sector: pos.sector,
+      betaUsed: Number(betaUsed.toFixed(2)),
+      betaAvailable,
+      appliedDropPercent: appliedDropMag === 0 ? 0 : -Number(appliedDropMag.toFixed(2)),
+      valueBefore: Number(valueBefore.toFixed(2)),
+      valueAfter: Number(valueAfter.toFixed(2)),
+      lossValue: Number(lossValue.toFixed(2)),
+    };
+  });
+
+  const investedAfterRaw = preliminary.reduce((s, p) => s + p.valueAfter, 0);
+  const investedAfter = Number(investedAfterRaw.toFixed(2));
+  const totalWealthAfter = Number((investedAfter + safeCash).toFixed(2));
+
+  const positions: MarketDropPositionImpact[] = preliminary
+    .map((p) => ({
+      ...p,
+      weightBeforePercent:
+        investedBefore > 0 ? Number(((p.valueBefore / investedBefore) * 100).toFixed(2)) : 0,
+      weightAfterPercent:
+        investedAfterRaw > 0 ? Number(((p.valueAfter / investedAfterRaw) * 100).toFixed(2)) : 0,
+    }))
+    .sort((a, b) => a.lossValue - b.lossValue);
+
+  const afterCashAlloc =
+    totalWealthAfter > 0 ? Number(((safeCash / totalWealthAfter) * 100).toFixed(2)) : 0;
+  const after: MarketDropPortfolioSnapshot = {
+    investedValue: investedAfter,
+    cashValue: Number(safeCash.toFixed(2)),
+    totalWealthValue: totalWealthAfter,
+    equityAllocationPercent:
+      totalWealthAfter > 0 ? Number((100 - afterCashAlloc).toFixed(2)) : 0,
+    cashAllocationPercent: afterCashAlloc,
+  };
+
+  const investedDropPercent =
+    investedBefore > 0
+      ? Number((((investedAfter - investedBefore) / investedBefore) * 100).toFixed(2))
+      : 0;
+  const totalWealthDropPercent =
+    totalWealthBefore > 0
+      ? Number((((totalWealthAfter - totalWealthBefore) / totalWealthBefore) * 100).toFixed(2))
+      : 0;
+  const investedLossValue = Number((investedAfter - investedBefore).toFixed(2));
+  const cashAllocationDeltaPp = Number(
+    (after.cashAllocationPercent - before.cashAllocationPercent).toFixed(2),
+  );
+
+  return {
+    dropPercent: dropMagnitude === 0 ? 0 : -Number(dropMagnitude.toFixed(2)),
+    shockMode,
+    before,
+    after,
+    investedDropPercent,
+    totalWealthDropPercent,
+    investedLossValue,
+    cashAllocationDeltaPp,
+    positions,
+  };
+}
+
+/**
+ * Calculează expunerea detaliată a portofoliului pe sectoare economice și industrii,
+ * inclusiv indicele Herfindahl-Hirschman (HHI), numărul efectiv de sectoare și depășirile pragului de concentrare.
+ */
+export function buildSectorIndustryExposure(
+  summary: PortfolioSummary,
+  companiesByTicker: Record<string, CompanyProfile>,
+  maxSectorLimitPercent = 35,
+): SectorIndustryExposureSummary {
+  const safeLimit = Math.max(5, Math.min(100, Number.isFinite(maxSectorLimitPercent) ? maxSectorLimitPercent : 35));
+  const positions = summary.positions.filter((p) => p.marketValueDisplay > 0);
+  const totalValueDisplay = positions.reduce((s, p) => s + p.marketValueDisplay, 0);
+
+  if (positions.length === 0 || totalValueDisplay <= 0) {
+    return {
+      totalValueDisplay: 0,
+      sectorCount: 0,
+      industryCount: 0,
+      hhiScore: 0,
+      effectiveSectors: 0,
+      diversificationRating: 'Fără date',
+      maxSectorLimitPercent: safeLimit,
+      overweightSectorsCount: 0,
+      topSector: null,
+      topIndustry: null,
+      sectors: [],
+      industries: [],
+    };
+  }
+
+  const sectorMap = new Map<
+    string,
+    {
+      valueDisplay: number;
+      tickers: string[];
+      industryMap: Map<string, { valueDisplay: number; tickers: string[] }>;
+    }
+  >();
+
+  const flatIndustryMap = new Map<string, { sector: string; valueDisplay: number; tickers: string[] }>();
+
+  for (const pos of positions) {
+    const comp = companiesByTicker[pos.ticker];
+    const sector = (pos.sector || comp?.sector || 'Alt sector').trim() || 'Alt sector';
+    const rawIndustry = comp?.industry?.trim();
+    const industry = rawIndustry && rawIndustry.length > 0 ? rawIndustry : `${sector} (general)`;
+
+    const secEntry = sectorMap.get(sector) ?? {
+      valueDisplay: 0,
+      tickers: [] as string[],
+      industryMap: new Map<string, { valueDisplay: number; tickers: string[] }>(),
+    };
+    secEntry.valueDisplay += pos.marketValueDisplay;
+    secEntry.tickers.push(pos.ticker);
+
+    const indInSec = secEntry.industryMap.get(industry) ?? { valueDisplay: 0, tickers: [] as string[] };
+    indInSec.valueDisplay += pos.marketValueDisplay;
+    indInSec.tickers.push(pos.ticker);
+    secEntry.industryMap.set(industry, indInSec);
+    sectorMap.set(sector, secEntry);
+
+    const flatKey = `${sector}::${industry}`;
+    const flatInd = flatIndustryMap.get(flatKey) ?? { sector, valueDisplay: 0, tickers: [] as string[] };
+    flatInd.valueDisplay += pos.marketValueDisplay;
+    flatInd.tickers.push(pos.ticker);
+    flatIndustryMap.set(flatKey, flatInd);
+  }
+
+  const rawSectors: SectorExposureNode[] = Array.from(sectorMap.entries())
+    .map(([sector, entry]): SectorExposureNode => {
+      const weightPercent = (entry.valueDisplay / totalValueDisplay) * 100;
+      const industries: IndustryExposureItem[] = Array.from(entry.industryMap.entries())
+        .map(([industry, ind]) => ({
+          industry,
+          sector,
+          valueDisplay: Number(ind.valueDisplay.toFixed(2)),
+          weightPercent: Number(((ind.valueDisplay / totalValueDisplay) * 100).toFixed(2)),
+          tickers: ind.tickers,
+        }))
+        .sort((a, b) => b.valueDisplay - a.valueDisplay);
+
+      return {
+        sector,
+        valueDisplay: Number(entry.valueDisplay.toFixed(2)),
+        weightPercent: Number(weightPercent.toFixed(2)),
+        exceedsLimit: weightPercent > safeLimit,
+        isTopConcentration: false,
+        industries,
+        tickers: entry.tickers,
+      };
+    })
+    .sort((a, b) => b.valueDisplay - a.valueDisplay);
+
+  if (rawSectors.length > 0) {
+    rawSectors[0].isTopConcentration = true;
+  }
+
+  const industries: IndustryExposureItem[] = Array.from(flatIndustryMap.entries())
+    .map(([key, entry]) => {
+      const industry = key.split('::')[1] ?? key;
+      return {
+        industry,
+        sector: entry.sector,
+        valueDisplay: Number(entry.valueDisplay.toFixed(2)),
+        weightPercent: Number(((entry.valueDisplay / totalValueDisplay) * 100).toFixed(2)),
+        tickers: entry.tickers,
+      };
+    })
+    .sort((a, b) => b.valueDisplay - a.valueDisplay);
+
+  const hhiRaw = rawSectors.reduce((s, sec) => s + sec.weightPercent * sec.weightPercent, 0);
+  const hhiScore = Math.round(hhiRaw);
+  const effectiveSectors = hhiRaw > 0 ? Number((10000 / hhiRaw).toFixed(2)) : 0;
+  const overweightSectorsCount = rawSectors.filter((s) => s.exceedsLimit).length;
+
+  const diversificationRating: SectorIndustryExposureSummary['diversificationRating'] =
+    overweightSectorsCount > 0 || hhiScore >= 3200
+      ? 'Concentrare ridicată'
+      : hhiScore <= 2000 && rawSectors.length >= 4
+        ? 'Bine diversificat'
+        : 'Diversificare moderată';
+
+  return {
+    totalValueDisplay: Number(totalValueDisplay.toFixed(2)),
+    sectorCount: rawSectors.length,
+    industryCount: industries.length,
+    hhiScore,
+    effectiveSectors,
+    diversificationRating,
+    maxSectorLimitPercent: safeLimit,
+    overweightSectorsCount,
+    topSector: rawSectors[0] ?? null,
+    topIndustry: industries[0] ?? null,
+    sectors: rawSectors,
+    industries,
+  };
+}
+
+/**
+ * Calculează dreptunghiurile proporționale pentru un Treemap interactiv prin partiționare binară echilibrată.
+ */
+export function computeTreemapRects<T>(
+  items: Array<{ item: T; value: number }>,
+  width: number,
+  height: number,
+  xOffset = 0,
+  yOffset = 0,
+): Array<TreemapRect<T>> {
+  const valid = items
+    .filter((entry) => Number.isFinite(entry.value) && entry.value > 0)
+    .sort((a, b) => b.value - a.value);
+
+  if (valid.length === 0 || width <= 0 || height <= 0) {
+    return [];
+  }
+
+  const recurse = (
+    slice: Array<{ item: T; value: number }>,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+  ): Array<TreemapRect<T>> => {
+    if (slice.length === 0 || w <= 0 || h <= 0) return [];
+    if (slice.length === 1) {
+      return [{ item: slice[0].item, x, y, w, h }];
+    }
+
+    const total = slice.reduce((s, e) => s + e.value, 0);
+    if (total <= 0) return [];
+
+    // Împarte setul în două grupe cu sume cât mai apropiate de 50%
+    let sumA = 0;
+    let splitIdx = 1;
+    for (let i = 0; i < slice.length - 1; i++) {
+      sumA += slice[i].value;
+      splitIdx = i + 1;
+      if (sumA >= total / 2) break;
+    }
+
+    const groupA = slice.slice(0, splitIdx);
+    const groupB = slice.slice(splitIdx);
+    const ratioA = Math.min(1, Math.max(0, sumA / total));
+
+    if (w >= h) {
+      const wA = w * ratioA;
+      return [
+        ...recurse(groupA, x, y, wA, h),
+        ...recurse(groupB, x + wA, y, w - wA, h),
+      ];
+    }
+
+    const hA = h * ratioA;
+    return [
+      ...recurse(groupA, x, y, w, hA),
+      ...recurse(groupB, x, y + hA, w, h - hA),
+    ];
+  };
+
+  return recurse(valid, xOffset, yOffset, width, height);
+}
+
+

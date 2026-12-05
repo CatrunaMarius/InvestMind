@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
-RUN mkdir -p /app/data && useradd -m -u 10001 investmind && chown -R investmind:investmind /app
+RUN mkdir -p /app/data /app/auth && useradd -m -u 1000 investmind && chown -R investmind:investmind /app
 USER investmind
 
 EXPOSE 8000

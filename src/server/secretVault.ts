@@ -2,7 +2,7 @@
  * Seif criptografic server-side pentru cheile API InvestMind.
  * Folosește criptare autentificată AES-256-GCM (crypto nativ Node.js) și cheie master
  * derivată prin scrypt din ENCRYPTION_MASTER_KEY sau dintr-un fișier local restricționat (0o600).
- * Cheile în clar nu părăsesc niciodată serverul și nu sunt returnate către browser.
+ * Cheile sunt izolate strict per ownerId autentificat și nu părăsesc niciodată serverul.
  */
 import crypto from 'crypto';
 import fs from 'fs';
@@ -35,12 +35,28 @@ interface EncryptedVaultEntry {
   updatedAt: string;
 }
 
-interface VaultFilePayload {
+type ProviderEntriesMap = Partial<Record<VaultProviderId, EncryptedVaultEntry>>;
+
+interface VaultFilePayloadV1 {
   version: 1;
-  entries: Partial<Record<VaultProviderId, EncryptedVaultEntry>>;
+  entries: ProviderEntriesMap;
+}
+
+interface VaultFilePayloadV2 {
+  version: 2;
+  owners: Record<string, ProviderEntriesMap>;
 }
 
 const VAULT_SALT = 'investmind-aes256gcm-vault-v1';
+const SAFE_OWNER_ID_REGEX = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+function normalizeOwnerId(ownerId?: string): string {
+  const cleaned = typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId.trim() : 'default';
+  if (!SAFE_OWNER_ID_REGEX.test(cleaned)) {
+    throw new Error('Identificator de utilizator invalid pentru seiful criptat.');
+  }
+  return cleaned;
+}
 
 export function maskApiKeyPreview(plaintext: string): string {
   const cleaned = plaintext.trim();
@@ -88,23 +104,31 @@ export class ServerSecretVault {
     return deriveAesKey(generated);
   }
 
-  private readStore(): VaultFilePayload {
+  private readStore(): VaultFilePayloadV2 {
     if (!fs.existsSync(this.vaultFilePath)) {
-      return { version: 1, entries: {} };
+      return { version: 2, owners: {} };
     }
     try {
       const raw = fs.readFileSync(this.vaultFilePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<VaultFilePayload>;
+      const parsed = JSON.parse(raw) as Partial<VaultFilePayloadV1 | VaultFilePayloadV2>;
+      if (parsed && parsed.version === 2 && parsed.owners && typeof parsed.owners === 'object') {
+        return { version: 2, owners: { ...parsed.owners } };
+      }
       if (parsed && parsed.version === 1 && parsed.entries && typeof parsed.entries === 'object') {
-        return { version: 1, entries: { ...parsed.entries } };
+        return {
+          version: 2,
+          owners: {
+            default: { ...parsed.entries },
+          },
+        };
       }
     } catch {
       // Dacă fișierul e corupt, pornim cu un seif curat fără a bloca serverul
     }
-    return { version: 1, entries: {} };
+    return { version: 2, owners: {} };
   }
 
-  private writeStore(payload: VaultFilePayload): void {
+  private writeStore(payload: VaultFilePayloadV2): void {
     const tmpPath = `${this.vaultFilePath}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpPath, this.vaultFilePath);
@@ -115,7 +139,12 @@ export class ServerSecretVault {
     }
   }
 
-  public saveKey(provider: VaultProviderId, plaintextKey: string): VaultKeyStatus {
+  public saveKey(
+    provider: VaultProviderId,
+    plaintextKey: string,
+    ownerId = 'default',
+  ): VaultKeyStatus {
+    const owner = normalizeOwnerId(ownerId);
     const cleaned = plaintextKey.trim();
     if (cleaned.length < 8) {
       throw new Error('Cheia API este prea scurtă (minim 8 caractere).');
@@ -128,13 +157,15 @@ export class ServerSecretVault {
     const maskedPreview = maskApiKeyPreview(cleaned);
 
     const store = this.readStore();
-    store.entries[provider] = {
+    const ownerEntries = { ...(store.owners[owner] ?? {}) };
+    ownerEntries[provider] = {
       iv: iv.toString('base64'),
       tag: tag.toString('base64'),
       ciphertext: encrypted.toString('base64'),
       maskedPreview,
       updatedAt,
     };
+    store.owners[owner] = ownerEntries;
     this.writeStore(store);
 
     return {
@@ -145,9 +176,10 @@ export class ServerSecretVault {
     };
   }
 
-  public getDecryptedKey(provider: VaultProviderId): string | null {
+  public getDecryptedKey(provider: VaultProviderId, ownerId = 'default'): string | null {
+    const owner = normalizeOwnerId(ownerId);
     const store = this.readStore();
-    const entry = store.entries[provider];
+    const entry = store.owners[owner]?.[provider];
     if (!entry) return null;
     try {
       const iv = Buffer.from(entry.iv, 'base64');
@@ -162,18 +194,27 @@ export class ServerSecretVault {
     }
   }
 
-  public deleteKey(provider: VaultProviderId): boolean {
+  public deleteKey(provider: VaultProviderId, ownerId = 'default'): boolean {
+    const owner = normalizeOwnerId(ownerId);
     const store = this.readStore();
-    if (!store.entries[provider]) return false;
-    delete store.entries[provider];
+    const ownerEntries = store.owners[owner];
+    if (!ownerEntries || !ownerEntries[provider]) return false;
+    delete ownerEntries[provider];
+    if (Object.keys(ownerEntries).length === 0) {
+      delete store.owners[owner];
+    } else {
+      store.owners[owner] = ownerEntries;
+    }
     this.writeStore(store);
     return true;
   }
 
-  public listStatuses(): VaultKeyStatus[] {
+  public listStatuses(ownerId = 'default'): VaultKeyStatus[] {
+    const owner = normalizeOwnerId(ownerId);
     const store = this.readStore();
+    const ownerEntries = store.owners[owner] ?? {};
     return VAULT_PROVIDER_IDS.map((provider) => {
-      const entry = store.entries[provider];
+      const entry = ownerEntries[provider];
       return {
         provider,
         configured: Boolean(entry),

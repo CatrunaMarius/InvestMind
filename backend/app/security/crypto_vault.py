@@ -1,4 +1,4 @@
-"""Seif criptografic pentru stocarea securizată a cheilor API AI în SQLite (Fernet AES + HMAC)."""
+"""Seif criptografic pentru stocarea securizată a cheilor API AI în SQLite (Fernet AES + HMAC), izolat pe owner_id."""
 from __future__ import annotations
 
 import base64
@@ -26,7 +26,6 @@ def _derive_fernet_key(raw_secret: str) -> bytes:
     """Acceptă o cheie Fernet validă sau derivă determinist 32 bytes prin SHA-256."""
     stripped = raw_secret.strip().encode("utf-8")
     try:
-        # Verifică dacă este deja o cheie Fernet validă (32 bytes base64url)
         decoded = base64.urlsafe_b64decode(stripped)
         if len(decoded) == 32:
             Fernet(stripped)
@@ -45,7 +44,7 @@ def _mask_key(plaintext: str) -> str:
 
 
 class CryptoApiKeyVault:
-    """Stochează și citește cheile API exclusiv criptat în SQLite, fără a expune textul clar."""
+    """Stochează și citește cheile API exclusiv criptat în SQLite, izolat pe owner_id."""
 
     def __init__(
         self,
@@ -77,7 +76,13 @@ class CryptoApiKeyVault:
 
         return Fernet.generate_key()
 
-    def save_key(self, provider: str, plaintext_key: str) -> dict[str, str | bool]:
+    def save_key(
+        self,
+        provider: str,
+        plaintext_key: str,
+        owner_id: str = "default",
+    ) -> dict[str, str | bool]:
+        owner = owner_id.strip() or "default"
         provider_id = provider.strip().lower()
         cleaned = plaintext_key.strip()
         if not cleaned:
@@ -88,14 +93,14 @@ class CryptoApiKeyVault:
         with self.db.connection() as conn:
             conn.execute(
                 """
-                INSERT INTO encrypted_api_keys (provider, ciphertext, masked_preview, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(provider) DO UPDATE SET
+                INSERT INTO encrypted_api_keys (owner_id, provider, ciphertext, masked_preview, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(owner_id, provider) DO UPDATE SET
                     ciphertext = excluded.ciphertext,
                     masked_preview = excluded.masked_preview,
                     updated_at = excluded.updated_at
                 """,
-                (provider_id, token, masked, now_iso),
+                (owner, provider_id, token, masked, now_iso),
             )
         return {
             "provider": provider_id,
@@ -104,13 +109,18 @@ class CryptoApiKeyVault:
             "updated_at": now_iso,
         }
 
-    def get_decrypted_key(self, provider: str) -> str | None:
+    def get_decrypted_key(
+        self,
+        provider: str,
+        owner_id: str = "default",
+    ) -> str | None:
         """Folosit strict intern pe server pentru apeluri către furnizorii de rezervă."""
+        owner = owner_id.strip() or "default"
         provider_id = provider.strip().lower()
         with self.db.connection() as conn:
             row = conn.execute(
-                "SELECT ciphertext FROM encrypted_api_keys WHERE provider = ?",
-                (provider_id,),
+                "SELECT ciphertext FROM encrypted_api_keys WHERE owner_id = ? AND provider = ?",
+                (owner, provider_id),
             ).fetchone()
         if not row:
             return None
@@ -120,19 +130,22 @@ class CryptoApiKeyVault:
         except (InvalidToken, ValueError):
             return None
 
-    def delete_key(self, provider: str) -> bool:
+    def delete_key(self, provider: str, owner_id: str = "default") -> bool:
+        owner = owner_id.strip() or "default"
         provider_id = provider.strip().lower()
         with self.db.connection() as conn:
             cur = conn.execute(
-                "DELETE FROM encrypted_api_keys WHERE provider = ?",
-                (provider_id,),
+                "DELETE FROM encrypted_api_keys WHERE owner_id = ? AND provider = ?",
+                (owner, provider_id),
             )
             return cur.rowcount > 0
 
-    def list_statuses(self) -> list[dict[str, str | bool | None]]:
+    def list_statuses(self, owner_id: str = "default") -> list[dict[str, str | bool | None]]:
+        owner = owner_id.strip() or "default"
         with self.db.connection() as conn:
             rows = conn.execute(
-                "SELECT provider, masked_preview, updated_at FROM encrypted_api_keys"
+                "SELECT provider, masked_preview, updated_at FROM encrypted_api_keys WHERE owner_id = ?",
+                (owner,),
             ).fetchall()
         by_provider = {row["provider"]: row for row in rows}
         statuses: list[dict[str, str | bool | None]] = []

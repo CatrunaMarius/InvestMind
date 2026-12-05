@@ -15,6 +15,7 @@ import type {
 } from '../../types/finance';
 import { formatNumber, formatPercent, UNAVAILABLE_LABEL } from '../../utils/formatters';
 import { computeLatestRevenueGrowthPercent } from '../../utils/screenerCalc';
+import { authorizedFetch } from '../security/authClient';
 
 function buildContextSummary(
   company: CompanyProfile,
@@ -209,7 +210,7 @@ export async function generateCompanyTranscriptSummary(
   }
 
   try {
-    const res = await fetch('/api/ai/company-insights', {
+    const res = await authorizedFetch('/api/ai/company-insights', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -261,7 +262,7 @@ export async function generateCompanyBullBearReport(
   factorGrades?: FactorGradesAssessment | null,
 ): Promise<CompanyAiBullBearReport> {
   try {
-    const res = await fetch('/api/ai/company-insights', {
+    const res = await authorizedFetch('/api/ai/company-insights', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

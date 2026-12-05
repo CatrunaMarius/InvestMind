@@ -15,4 +15,5 @@ backend/.pytest_cache/
 data/
 *.vault.json
 .investmind-master.key
+*.token
 .playwright-cli/

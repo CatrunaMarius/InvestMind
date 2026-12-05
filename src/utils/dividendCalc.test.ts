@@ -4,6 +4,9 @@ import { MOCK_COMPANIES } from '../data/mockCompanies';
 import { SEEKING_ALPHA_SUPPLEMENTS } from '../data/seekingAlphaData';
 import {
   assessDividendCutRisk,
+  buildDividendYieldHeatmap,
+  buildHistoricalPatternDividendCalendar,
+  buildNext12MonthsDividendProjection,
   buildPortfolioDividendCalendar,
   buildRealizedAndForecastedDividends,
   buildUnifiedKeyDatesCalendar,
@@ -18,6 +21,7 @@ import {
   detectPortfolioDividendChanges,
   getEffectiveTaxPercentForCountry,
   simulateDrip,
+  simulatePortfolioHoldingsDrip,
 } from './dividendCalc';
 import { calculatePortfolioSummary } from './portfolioCalc';
 import type { DividendTaxConfig, Transaction } from '../types/finance';
@@ -276,3 +280,341 @@ test('computePortfolioYoyDividendGrowth, buildUnifiedKeyDatesCalendar și detect
   assert.equal(changes[0].inPortfolio, true);
   assert.equal(changes[0].changeType, 'taiat');
 });
+
+test('buildNext12MonthsDividendProjection proiectează 12 luni secvențiale cu net/brut/cumulat din pozițiile curente', () => {
+  const txs: Transaction[] = [
+    {
+      id: 'n12-o',
+      ticker: 'O',
+      type: 'BUY',
+      quantity: 10,
+      price: 55,
+      date: '2026-01-10',
+      commission: 0,
+      currency: 'USD',
+    },
+    {
+      id: 'n12-jnj',
+      ticker: 'JNJ',
+      type: 'BUY',
+      quantity: 5,
+      price: 155,
+      date: '2026-02-10',
+      commission: 0,
+      currency: 'USD',
+    },
+    {
+      id: 'n12-amzn',
+      ticker: 'AMZN',
+      type: 'BUY',
+      quantity: 3,
+      price: 200,
+      date: '2026-03-10',
+      commission: 0,
+      currency: 'USD',
+    },
+  ];
+  const summary = calculatePortfolioSummary(txs, MOCK_COMPANIES, 'USD');
+
+  const proj = buildNext12MonthsDividendProjection(
+    summary.positions,
+    MOCK_COMPANIES,
+    'USD',
+    DEFAULT_DIVIDEND_TAX_CONFIG,
+    2,
+    '2026-12-01',
+  );
+
+  assert.equal(proj.months.length, 12);
+  assert.equal(proj.months[0].monthKey, '2027-01');
+  assert.equal(proj.months[11].monthKey, '2027-12');
+  // O plătește lunar -> toate cele 12 luni au cel puțin 1 plătitor și sumă > 0
+  assert.ok(proj.months.every((m) => m.items.some((it) => it.ticker === 'O')));
+  assert.ok(proj.months.every((m) => !m.items.some((it) => it.ticker === 'AMZN')));
+
+  // Cumulatul crește monoton și corespunde totalului
+  for (let i = 1; i < proj.months.length; i++) {
+    assert.ok(proj.months[i].cumulativeNetDisplay >= proj.months[i - 1].cumulativeNetDisplay);
+  }
+  assert.ok(Math.abs(proj.months[11].cumulativeNetDisplay - proj.totalNet12M) < 0.02);
+  assert.ok(proj.totalNet12M < proj.totalGross12M);
+  assert.ok(proj.totalTax12M > 0);
+  assert.ok(proj.totalCommission12M > 0);
+  assert.ok(proj.peakMonth !== null);
+
+  // Portofoliu gol
+  const emptyProj = buildNext12MonthsDividendProjection([], MOCK_COMPANIES, 'USD');
+  assert.equal(emptyProj.months.length, 12);
+  assert.equal(emptyProj.totalGross12M, 0);
+  assert.equal(emptyProj.totalNet12M, 0);
+  assert.equal(emptyProj.peakMonth, null);
+});
+
+test('buildDividendYieldHeatmap sortează descrescător după randament, clasifică pragurile și calculează cota din venit', () => {
+  const txs: Transaction[] = [
+    {
+      id: 'hm-snn',
+      ticker: 'SNN.RO',
+      type: 'BUY',
+      quantity: 30,
+      price: 45,
+      date: '2026-01-10',
+      commission: 0,
+      currency: 'RON',
+    },
+    {
+      id: 'hm-tlv',
+      ticker: 'TLV.RO',
+      type: 'BUY',
+      quantity: 50,
+      price: 28,
+      date: '2026-01-10',
+      commission: 0,
+      currency: 'RON',
+    },
+    {
+      id: 'hm-jnj',
+      ticker: 'JNJ',
+      type: 'BUY',
+      quantity: 8,
+      price: 155,
+      date: '2026-01-15',
+      commission: 0,
+      currency: 'USD',
+    },
+    {
+      id: 'hm-aapl',
+      ticker: 'AAPL',
+      type: 'BUY',
+      quantity: 5,
+      price: 220,
+      date: '2026-01-20',
+      commission: 0,
+      currency: 'USD',
+    },
+    {
+      id: 'hm-amzn',
+      ticker: 'AMZN',
+      type: 'BUY',
+      quantity: 3,
+      price: 200,
+      date: '2026-01-22',
+      commission: 0,
+      currency: 'USD',
+    },
+  ];
+  const summary = calculatePortfolioSummary(txs, MOCK_COMPANIES, 'USD');
+  const heatmap = buildDividendYieldHeatmap(
+    summary.positions,
+    MOCK_COMPANIES,
+    DEFAULT_DIVIDEND_TAX_CONFIG,
+    1,
+  );
+
+  assert.equal(heatmap.items.length, 5);
+  assert.equal(heatmap.payingCount, 4);
+  assert.equal(heatmap.nonPayingCount, 1);
+
+  // Ordine descrescătoare după randamentul curent: SNN.RO (7.48) -> TLV.RO (4.85) -> JNJ (3.18) -> AAPL (0.44) -> AMZN (null)
+  assert.deepEqual(
+    heatmap.items.map((i) => i.ticker),
+    ['SNN.RO', 'TLV.RO', 'JNJ', 'AAPL', 'AMZN'],
+  );
+
+  assert.equal(heatmap.items[0].tier, 'very_high');
+  assert.equal(heatmap.items[1].tier, 'high');
+  assert.equal(heatmap.items[2].tier, 'moderate');
+  assert.equal(heatmap.items[3].tier, 'low');
+  assert.equal(heatmap.items[4].tier, 'none');
+  assert.equal(heatmap.items[4].annualNetDisplay, 0);
+
+  assert.equal(heatmap.topYieldAsset?.ticker, 'SNN.RO');
+  assert.ok(heatmap.topIncomeAsset !== null);
+  assert.ok(heatmap.weightedAvgYieldPercent > 0);
+
+  const shareSum = heatmap.items.reduce((s, i) => s + i.incomeSharePercent, 0);
+  assert.ok(Math.abs(shareSum - 100) <= 0.5);
+
+  const empty = buildDividendYieldHeatmap([], MOCK_COMPANIES);
+  assert.equal(empty.items.length, 0);
+  assert.equal(empty.weightedAvgYieldPercent, 0);
+  assert.equal(empty.topYieldAsset, null);
+});
+
+test('buildHistoricalPatternDividendCalendar marchează ex-dividend și plăți pe baza tiparelor istorice și a datelor anunțate', () => {
+  const txs: Transaction[] = [
+    {
+      id: 'cal-o',
+      ticker: 'O',
+      type: 'BUY',
+      quantity: 20,
+      price: 55,
+      date: '2026-01-10',
+      commission: 0,
+      currency: 'USD',
+    },
+    {
+      id: 'cal-tlv',
+      ticker: 'TLV.RO',
+      type: 'BUY',
+      quantity: 40,
+      price: 28,
+      date: '2026-01-12',
+      commission: 0,
+      currency: 'RON',
+    },
+    {
+      id: 'cal-amzn',
+      ticker: 'AMZN',
+      type: 'BUY',
+      quantity: 2,
+      price: 200,
+      date: '2026-01-15',
+      commission: 0,
+      currency: 'USD',
+    },
+  ];
+
+  const summary = calculatePortfolioSummary(txs, MOCK_COMPANIES, 'USD');
+  const markers = buildHistoricalPatternDividendCalendar(
+    summary.positions,
+    MOCK_COMPANIES,
+    'USD',
+    DEFAULT_DIVIDEND_TAX_CONFIG,
+    0,
+    '2026-12-01',
+    12,
+  );
+
+  // Nu conține companii fără dividend
+  assert.ok(markers.every((m) => m.ticker !== 'AMZN'));
+
+  // Păstrează datele anunțate explicit pentru O și TLV.RO
+  const oAnnouncedEx = markers.find(
+    (m) => m.ticker === 'O' && m.date === '2026-12-31' && m.type === 'ex_dividend',
+  );
+  assert.ok(oAnnouncedEx);
+  assert.equal(oAnnouncedEx.confidence, 'anuntat');
+
+  const oAnnouncedPay = markers.find(
+    (m) => m.ticker === 'O' && m.date === '2027-01-15' && m.type === 'payment',
+  );
+  assert.ok(oAnnouncedPay);
+  assert.equal(oAnnouncedPay.confidence, 'anuntat');
+
+  // Proiectează din tiparul istoric lunile următoare ale lui O (ex. plăți în mai multe luni 2027)
+  const oHistoricPays = markers.filter(
+    (m) => m.ticker === 'O' && m.type === 'payment' && m.confidence === 'istoric',
+  );
+  assert.ok(oHistoricPays.length >= 10);
+
+  const oHistoricEx = markers.filter(
+    (m) => m.ticker === 'O' && m.type === 'ex_dividend' && m.confidence === 'istoric',
+  );
+  assert.ok(oHistoricEx.length >= 10);
+
+  // TLV.RO plătește în iunie 2027 cu datele anunțate
+  const tlvJune = markers.filter((m) => m.ticker === 'TLV.RO' && m.date.startsWith('2027-06'));
+  assert.equal(tlvJune.length, 2);
+
+  // Fără duplicate pe (date, type, ticker)
+  const keys = new Set(markers.map((m) => `${m.date}|${m.type}|${m.ticker}`));
+  assert.equal(keys.size, markers.length);
+
+  // Sortat cronologic
+  for (let i = 1; i < markers.length; i++) {
+    assert.ok(markers[i].date >= markers[i - 1].date);
+  }
+});
+
+test('simulatePortfolioHoldingsDrip calculează efectul de dobândă compusă pe deținerile curente reinvestite la prețurile de piață', () => {
+  const txs: Transaction[] = [
+    {
+      id: 'pd-o',
+      ticker: 'O',
+      type: 'BUY',
+      quantity: 20,
+      price: 55,
+      date: '2026-01-10',
+      commission: 0,
+      currency: 'USD',
+    },
+    {
+      id: 'pd-jnj',
+      ticker: 'JNJ',
+      type: 'BUY',
+      quantity: 10,
+      price: 155,
+      date: '2026-01-12',
+      commission: 0,
+      currency: 'USD',
+    },
+    {
+      id: 'pd-amzn',
+      ticker: 'AMZN',
+      type: 'BUY',
+      quantity: 3,
+      price: 200,
+      date: '2026-01-15',
+      commission: 0,
+      currency: 'USD',
+    },
+  ];
+
+  const summary = calculatePortfolioSummary(txs, MOCK_COMPANIES, 'USD');
+
+  // Cu taxe (net) la prețurile curente (0% apreciere preț / 0% creștere DPS)
+  const netDrip = simulatePortfolioHoldingsDrip({
+    positions: summary.positions,
+    companiesByTicker: MOCK_COMPANIES,
+    displayCurrency: 'USD',
+    years: 10,
+    taxConfig: DEFAULT_DIVIDEND_TAX_CONFIG,
+    commissionPercent: 0,
+    includeTaxesAndFees: true,
+    annualPriceGrowthPercent: 0,
+    annualDividendGrowthPercent: 0,
+  });
+
+  // Brut (fără taxe) produce compunere mai mare decât net
+  const grossDrip = simulatePortfolioHoldingsDrip({
+    positions: summary.positions,
+    companiesByTicker: MOCK_COMPANIES,
+    displayCurrency: 'USD',
+    years: 10,
+    taxConfig: DEFAULT_DIVIDEND_TAX_CONFIG,
+    commissionPercent: 0,
+    includeTaxesAndFees: false,
+    annualPriceGrowthPercent: 0,
+    annualDividendGrowthPercent: 0,
+  });
+
+  assert.equal(netDrip.yearlyRows.length, 10);
+  assert.equal(netDrip.payingHoldingsCount, 2);
+  assert.equal(netDrip.nonPayingHoldingsCount, 1);
+  assert.ok(netDrip.finalWithDripValue > netDrip.finalWithoutDripValue);
+  assert.ok(netDrip.dripCompoundBonusValue > 0);
+  assert.ok(netDrip.finalAnnualDividendWithDrip > netDrip.initialAnnualDividend);
+  assert.ok(grossDrip.dripCompoundBonusValue > netDrip.dripCompoundBonusValue);
+
+  const oHolding = netDrip.holdings.find((h) => h.ticker === 'O');
+  const amznHolding = netDrip.holdings.find((h) => h.ticker === 'AMZN');
+  assert.ok(oHolding && oHolding.addedSharesFromDrip > 0);
+  assert.ok(oHolding.finalSharesWithDrip > oHolding.initialShares);
+  assert.ok(amznHolding && amznHolding.addedSharesFromDrip === 0);
+  assert.equal(amznHolding.dripCompoundBonusDisplay, 0);
+
+  // Portofoliu gol
+  const emptyDrip = simulatePortfolioHoldingsDrip({
+    positions: [],
+    companiesByTicker: MOCK_COMPANIES,
+    displayCurrency: 'USD',
+    years: 5,
+  });
+  assert.equal(emptyDrip.holdings.length, 0);
+  assert.equal(emptyDrip.initialPortfolioValue, 0);
+  assert.equal(emptyDrip.dripCompoundBonusValue, 0);
+});
+
+
+

@@ -4,6 +4,7 @@
  * determinist local în română dacă cheia server-side Gemini nu este activă.
  */
 import type { CompanyNewsItem } from '../../types/finance';
+import { authorizedFetch } from '../security/authClient';
 
 export interface NewsAiSummaryResult {
   sentiment: 'pozitiv' | 'neutru' | 'negativ';
@@ -43,7 +44,7 @@ export async function summarizeCompanyNewsItem(
   item: CompanyNewsItem,
 ): Promise<NewsAiSummaryResult> {
   try {
-    const res = await fetch('/api/ai/summarize-news', {
+    const res = await authorizedFetch('/api/ai/summarize-news', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -101,7 +102,7 @@ export async function summarizeAllCompanyNews(
   }
 
   try {
-    const res = await fetch('/api/ai/summarize-news', {
+    const res = await authorizedFetch('/api/ai/summarize-news', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

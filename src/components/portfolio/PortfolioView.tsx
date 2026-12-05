@@ -29,15 +29,18 @@ import {
   parseAndValidateBackupJson,
   type InvestMindBackupData,
 } from '../../utils/backupExport';
+import { BENCHMARKS } from '../../data/benchmarks';
 import {
   formatDateRo,
   formatMoney,
   formatNumber,
   formatPercent,
   formatSignedMoney,
+  UNAVAILABLE_LABEL,
 } from '../../utils/formatters';
 import { getHistoricalFxRate } from '../../utils/fxRates';
 import { exportPortfolioPdf } from '../../utils/pdfExport';
+import { calculatePositionBeta } from '../../utils/portfolioAnalytics';
 import {
   buildExportFilename,
   buildPortfolioCsv,
@@ -197,6 +200,11 @@ export function PortfolioView({
       });
     }
   };
+
+  const companiesByTicker = useMemo(
+    () => Object.fromEntries(companies.map((c) => [c.ticker, c])),
+    [companies],
+  );
 
   const filteredPositions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -594,13 +602,23 @@ export function PortfolioView({
           </div>
         ) : activeLedgerTab === 'positions' ? (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-sm">
+            <table className="w-full min-w-[880px] text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
                   <th className="px-5 py-3">Companie</th>
                   <th className="px-4 py-3 text-right">Cantitate</th>
                   <th className="px-4 py-3 text-right">Preț mediu</th>
                   <th className="px-4 py-3 text-right">Preț curent</th>
+                  <th className="px-4 py-3 text-right">
+                    <span className="inline-flex items-center justify-end gap-1">
+                      <span>Beta (β)</span>
+                      <ExplanationTrigger
+                        termId="beta"
+                        label="Beta față de S&P 500"
+                        onExplain={onExplain}
+                      />
+                    </span>
+                  </th>
                   <th className="px-4 py-3 text-right">Valoare ({summary.displayCurrency})</th>
                   <th className="px-4 py-3 text-right">Profit / Pierdere</th>
                   <th className="px-5 py-3 text-right">Pondere</th>
@@ -609,6 +627,27 @@ export function PortfolioView({
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {filteredPositions.map((pos) => {
                   const gain = pos.profitLossDisplay >= 0;
+                  const positionBeta = calculatePositionBeta(
+                    companiesByTicker[pos.ticker],
+                    BENCHMARKS.SP500,
+                  );
+                  const betaProfile =
+                    positionBeta === null
+                      ? null
+                      : positionBeta < 0.85
+                        ? {
+                            label: 'Defensivă',
+                            className: 'text-emerald-600 dark:text-emerald-400',
+                          }
+                        : positionBeta <= 1.15
+                          ? {
+                              label: 'Neutră',
+                              className: 'text-slate-500 dark:text-slate-400',
+                            }
+                          : {
+                              label: 'Agresivă',
+                              className: 'text-amber-600 dark:text-amber-400',
+                            };
                   return (
                     <tr
                       key={pos.ticker}
@@ -636,6 +675,22 @@ export function PortfolioView({
                       </td>
                       <td className="px-4 py-3.5 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
                         {formatMoney(pos.currentPriceNative, pos.nativeCurrency)}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono tabular-nums">
+                        {positionBeta !== null && betaProfile ? (
+                          <div>
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                              {formatNumber(positionBeta, 2)}
+                            </div>
+                            <div className={`font-sans text-[11px] font-medium ${betaProfile.className}`}>
+                              {betaProfile.label}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="font-sans text-xs text-slate-400 dark:text-slate-500">
+                            {UNAVAILABLE_LABEL}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                         {formatMoney(pos.marketValueDisplay, summary.displayCurrency)}

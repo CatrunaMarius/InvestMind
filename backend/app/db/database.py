@@ -1,4 +1,4 @@
-"""Gestionare conexiune și schemă SQLite (tranzacții portofoliu, cache L2, chei AI criptate)."""
+"""Gestionare conexiune și schemă SQLite (tranzacții portofoliu, cache L2, chei AI criptate izolate pe owner_id)."""
 from __future__ import annotations
 
 import sqlite3
@@ -66,17 +66,19 @@ class SQLiteDatabase:
                     ON portfolio_transactions(owner_id, date DESC);
 
                 CREATE TABLE IF NOT EXISTS encrypted_api_keys (
-                    provider TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL DEFAULT 'default',
+                    provider TEXT NOT NULL,
                     ciphertext BLOB NOT NULL,
                     masked_preview TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (owner_id, provider)
                 );
 
                 CREATE TABLE IF NOT EXISTS price_alerts (
                     id TEXT PRIMARY KEY,
                     owner_id TEXT NOT NULL DEFAULT 'default',
                     ticker TEXT NOT NULL,
-                    condition TEXT NOT NULL CHECK(condition IN ('BELOW', 'ABOVE')),
+                    condition TEXT NOT NULL CHECK(condition IN ('BELOW', 'ABOVE', 'DAILY_CHANGE', 'DIVIDEND_ANNOUNCED', 'EARNINGS_UPCOMING', 'ALLOCATION_DRIFT')),
                     target_price REAL NOT NULL CHECK(target_price > 0),
                     currency TEXT NOT NULL CHECK(currency IN ('USD', 'EUR', 'RON')),
                     active INTEGER NOT NULL DEFAULT 1,
@@ -88,3 +90,26 @@ class SQLiteDatabase:
                     ON price_alerts(owner_id, created_at DESC);
                 """
             )
+
+            # Migrare sigură dacă există o tabelă veche encrypted_api_keys fără coloana owner_id
+            cols = [
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(encrypted_api_keys)").fetchall()
+            ]
+            if cols and "owner_id" not in cols:
+                conn.executescript(
+                    """
+                    CREATE TABLE encrypted_api_keys_v2 (
+                        owner_id TEXT NOT NULL DEFAULT 'default',
+                        provider TEXT NOT NULL,
+                        ciphertext BLOB NOT NULL,
+                        masked_preview TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (owner_id, provider)
+                    );
+                    INSERT INTO encrypted_api_keys_v2 (owner_id, provider, ciphertext, masked_preview, updated_at)
+                    SELECT 'default', provider, ciphertext, masked_preview, updated_at FROM encrypted_api_keys;
+                    DROP TABLE encrypted_api_keys;
+                    ALTER TABLE encrypted_api_keys_v2 RENAME TO encrypted_api_keys;
+                    """
+                )

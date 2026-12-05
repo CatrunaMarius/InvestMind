@@ -3,11 +3,15 @@
  * Nu primește și nu stochează niciodată chei API în clar în browser.
  */
 import type { VaultKeyStatus, VaultProviderId } from '../../server/secretVault';
+import { authorizedFetch } from './authClient';
 
 export type { VaultKeyStatus, VaultProviderId };
 
 export async function fetchServerVaultStatuses(): Promise<VaultKeyStatus[]> {
-  const res = await fetch('/api/security/keys');
+  const res = await authorizedFetch('/api/security/keys');
+  if (res.status === 401) {
+    throw new Error('Autentifică-te cu Google sau deblochează sesiunea locală pentru a accesa seiful criptat.');
+  }
   if (!res.ok) {
     throw new Error('Nu s-a putut verifica starea seifului criptat de pe server.');
   }
@@ -18,7 +22,7 @@ export async function saveServerVaultKey(
   provider: VaultProviderId,
   apiKey: string,
 ): Promise<VaultKeyStatus> {
-  const res = await fetch(`/api/security/keys/${encodeURIComponent(provider)}`, {
+  const res = await authorizedFetch(`/api/security/keys/${encodeURIComponent(provider)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ apiKey }),
@@ -31,7 +35,7 @@ export async function saveServerVaultKey(
 }
 
 export async function deleteServerVaultKey(provider: VaultProviderId): Promise<void> {
-  const res = await fetch(`/api/security/keys/${encodeURIComponent(provider)}`, {
+  const res = await authorizedFetch(`/api/security/keys/${encodeURIComponent(provider)}`, {
     method: 'DELETE',
   });
   if (!res.ok && res.status !== 204) {

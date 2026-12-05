@@ -421,8 +421,12 @@ export default function App() {
       .catch(() => {
         setServerGeminiAvailable(false);
       });
-    refreshVaultStatuses();
-  }, [refreshVaultStatuses]);
+    if (user) {
+      refreshVaultStatuses();
+    } else {
+      setVaultStatuses({});
+    }
+  }, [refreshVaultStatuses, user]);
 
   const provider = useMemo(
     () => createDataProvider(dataProviderConfig),
@@ -1451,6 +1455,7 @@ export default function App() {
         settings={aiSettings}
         serverGeminiAvailable={serverGeminiAvailable}
         pythonBackendActive={dataProviderConfig.providerId === 'yfinance_fastapi'}
+        accountEmail={user?.email ?? null}
         onClose={() => {
           setAiSettingsOpen(false);
           refreshVaultStatuses();

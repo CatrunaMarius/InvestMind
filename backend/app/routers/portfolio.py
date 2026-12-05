@@ -1,10 +1,10 @@
-"""Rute CRUD pentru tranzacțiile de portofoliu stocate în SQLite."""
+"""Rute CRUD pentru tranzacțiile de portofoliu stocate în SQLite, izolate pe utilizatorul autentificat."""
 from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.db.database import SQLiteDatabase
 from app.models.schemas import (
@@ -12,6 +12,7 @@ from app.models.schemas import (
     TransactionRecord,
     TransactionUpdate,
 )
+from app.security.auth import AuthenticatedUser, require_authenticated_user
 
 router = APIRouter(prefix="/portfolio", tags=["Portofoliu"])
 
@@ -39,7 +40,7 @@ def _row_to_record(row) -> TransactionRecord:
 
 @router.get("", response_model=list[TransactionRecord])
 def list_transactions(
-    owner_id: str = Query(default="default", min_length=1, max_length=128),
+    user: AuthenticatedUser = Depends(require_authenticated_user),
     db: SQLiteDatabase = Depends(get_db),
 ) -> list[TransactionRecord]:
     with db.connection() as conn:
@@ -50,7 +51,7 @@ def list_transactions(
             WHERE owner_id = ?
             ORDER BY date DESC, created_at DESC
             """,
-            (owner_id,),
+            (user.owner_id,),
         ).fetchall()
     return [_row_to_record(r) for r in rows]
 
@@ -58,6 +59,7 @@ def list_transactions(
 @router.post("", response_model=TransactionRecord, status_code=status.HTTP_201_CREATED)
 def create_transaction(
     payload: TransactionCreate,
+    user: AuthenticatedUser = Depends(require_authenticated_user),
     db: SQLiteDatabase = Depends(get_db),
 ) -> TransactionRecord:
     tx_id = (payload.id or f"tx-{uuid.uuid4().hex[:12]}").strip()
@@ -80,7 +82,7 @@ def create_transaction(
             """,
             (
                 tx_id,
-                payload.owner_id,
+                user.owner_id,
                 payload.ticker,
                 payload.type,
                 payload.quantity,
@@ -94,8 +96,8 @@ def create_transaction(
             ),
         )
         row = conn.execute(
-            "SELECT * FROM portfolio_transactions WHERE id = ?",
-            (tx_id,),
+            "SELECT * FROM portfolio_transactions WHERE id = ? AND owner_id = ?",
+            (tx_id, user.owner_id),
         ).fetchone()
     return _row_to_record(row)
 
@@ -104,7 +106,7 @@ def create_transaction(
 def update_transaction(
     tx_id: str,
     payload: TransactionUpdate,
-    owner_id: str = Query(default="default", min_length=1, max_length=128),
+    user: AuthenticatedUser = Depends(require_authenticated_user),
     db: SQLiteDatabase = Depends(get_db),
 ) -> TransactionRecord:
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -134,7 +136,7 @@ def update_transaction(
                 payload.notes,
                 now_iso,
                 tx_id,
-                owner_id,
+                user.owner_id,
             ),
         )
         if cur.rowcount == 0:
@@ -143,8 +145,8 @@ def update_transaction(
                 detail=f"Tranzacția {tx_id} nu a fost găsită.",
             )
         row = conn.execute(
-            "SELECT * FROM portfolio_transactions WHERE id = ?",
-            (tx_id,),
+            "SELECT * FROM portfolio_transactions WHERE id = ? AND owner_id = ?",
+            (tx_id, user.owner_id),
         ).fetchone()
     return _row_to_record(row)
 
@@ -152,13 +154,13 @@ def update_transaction(
 @router.delete("/{tx_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_transaction(
     tx_id: str,
-    owner_id: str = Query(default="default", min_length=1, max_length=128),
+    user: AuthenticatedUser = Depends(require_authenticated_user),
     db: SQLiteDatabase = Depends(get_db),
 ) -> None:
     with db.connection() as conn:
         cur = conn.execute(
             "DELETE FROM portfolio_transactions WHERE id = ? AND owner_id = ?",
-            (tx_id, owner_id),
+            (tx_id, user.owner_id),
         )
         if cur.rowcount == 0:
             raise HTTPException(

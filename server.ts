@@ -1,25 +1,32 @@
 /**
  * InvestMind Server Entry Point (Express + Vite Middleware)
  * Rulează pe portul 3000 și oferă:
- * - Seif criptat server-side (AES-256-GCM) pentru cheile API fără stocare în frontend
- * - Proxy securizat pentru modele AI și surse externe de piață (fără chei în browser)
- * - Validare strictă a tuturor datelor de intrare și proxy intern către FastAPI
+ * - Autentificare obligatorie (token local 0o600 sau Firebase ID token via firebase-admin)
+ * - Seif criptat server-side (AES-256-GCM) izolat pe utilizator autentificat
+ * - Rate limiting pe /api/ai/* (implicit 30 cereri/minut) și CORS strict + CSP
+ * - Validare strictă Zod pe toate payload-urile și proxy intern autentificat către FastAPI
  */
-import express, { type NextFunction, type Request, type Response } from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { spawn, type ChildProcess } from 'child_process';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel, Type, type Content, type FunctionDeclaration } from '@google/genai';
+import { ServerAuthService, type AuthenticatedUser, type FirebaseIdTokenVerifier } from './src/server/auth';
+import { SlidingWindowRateLimiter } from './src/server/rateLimit';
 import { ServerSecretVault } from './src/server/secretVault';
 import {
   hasUnsafePrototypeKeys,
+  sanitizePyForwardPath,
   validateAiChatRequest,
-  validateApiKeyInput,
+  validateCompanyInsightsRequest,
+  validateGeminiServerRequest,
   validateMarketProxyProvider,
   validateSafePySuffix,
+  validateSummarizeNewsRequest,
   validateTickerSymbol,
+  validateVaultKeyPayload,
   validateVaultProvider,
 } from './src/server/validation';
 
@@ -30,67 +37,126 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
-const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 
-function maybeStartPythonBackend(): ChildProcess | null {
-  if (process.env.PYTHON_BACKEND_URL) {
-    return null;
+interface AuthenticatedRequest extends Request {
+  authUser?: AuthenticatedUser;
+}
+
+export function parseAllowedOrigins(rawAllowed?: string, appUrl?: string): Set<string> {
+  const origins = new Set<string>();
+  const candidates = [
+    ...(typeof rawAllowed === 'string' ? rawAllowed.split(',') : []),
+    ...(typeof appUrl === 'string' && appUrl.trim() ? [appUrl] : []),
+  ];
+  for (const item of candidates) {
+    const trimmed = item.trim();
+    if (!trimmed || trimmed === '*') continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        origins.add(parsed.origin);
+      }
+    } catch {
+      // Ignorăm valorile care nu sunt URL-uri valide
+    }
   }
-  const backendDir = path.resolve(__dirname, 'backend');
-  const uvicornPath = path.join(backendDir, '.venv', 'bin', 'uvicorn');
-  if (!fs.existsSync(uvicornPath)) {
-    return null;
-  }
-  const child = spawn(
-    uvicornPath,
-    ['app.main:app', '--host', '127.0.0.1', '--port', '8000'],
-    {
-      cwd: backendDir,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      shell: false,
-    },
-  );
-  child.stdout?.on('data', (chunk) => {
-    process.stdout.write(`[Python FastAPI] ${chunk.toString()}`);
-  });
-  child.stderr?.on('data', (chunk) => {
-    process.stderr.write(`[Python FastAPI] ${chunk.toString()}`);
-  });
-  return child;
+  return origins;
+}
+
+export function buildContentSecurityPolicy(productionMode: boolean): string {
+  const scriptSrc = productionMode
+    ? "'self' https://apis.google.com https://accounts.google.com"
+    : "'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com";
+  const connectSrc = productionMode
+    ? "'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com http://localhost:* http://127.0.0.1:*"
+    : "'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*";
+
+  return [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "form-action 'self'",
+    `script-src ${scriptSrc}`,
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    `connect-src ${connectSrc}`,
+    "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+    "frame-ancestors 'self' https://aistudio.google.com https://*.google.com",
+  ].join('; ');
+}
+
+export interface CreateExpressAppOptions {
+  dataDir?: string;
+  tokenFilePath?: string;
+  localToken?: string;
+  masterSecret?: string;
+  pythonBackendUrl?: string;
+  allowedOrigins?: string;
+  appUrl?: string;
+  aiRateLimitPerMinute?: number;
+  aiRateLimitWindowMs?: number;
+  verifyFirebaseToken?: FirebaseIdTokenVerifier;
+  fetchImpl?: typeof fetch;
+  geminiApiKey?: string;
+  productionMode?: boolean;
 }
 
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs = 15_000,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<globalThis.Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetchImpl(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function startServer() {
-  const pythonChild = maybeStartPythonBackend();
-  const stopPython = () => {
-    if (pythonChild && !pythonChild.killed) {
-      pythonChild.kill('SIGTERM');
-    }
-  };
-  process.on('exit', stopPython);
-  process.on('SIGINT', () => {
-    stopPython();
-    process.exit(0);
+export function createExpressApp(options: CreateExpressAppOptions = {}): {
+  app: Express;
+  authService: ServerAuthService;
+  secretVault: ServerSecretVault;
+} {
+  const prodMode = options.productionMode ?? isProduction;
+  const pythonBackendUrl = (
+    options.pythonBackendUrl ||
+    process.env.PYTHON_BACKEND_URL ||
+    'http://127.0.0.1:8000'
+  ).replace(/\/+$/, '');
+  const fetchFn = options.fetchImpl ?? fetch;
+
+  const secretVault = new ServerSecretVault({
+    vaultDir: options.dataDir,
+    masterSecret: options.masterSecret,
   });
-  process.on('SIGTERM', () => {
-    stopPython();
-    process.exit(0);
+  const authService = new ServerAuthService({
+    dataDir: options.dataDir,
+    tokenFilePath: options.tokenFilePath,
+    localToken: options.localToken,
+    verifyFirebaseToken: options.verifyFirebaseToken,
   });
 
-  const secretVault = new ServerSecretVault();
+  const aiLimit = Math.max(
+    1,
+    options.aiRateLimitPerMinute ?? (Number(process.env.AI_RATE_LIMIT_PER_MIN) || 30),
+  );
+  const aiWindowMs = Math.max(1000, options.aiRateLimitWindowMs ?? 60_000);
+  const aiRateLimiter = new SlidingWindowRateLimiter(aiLimit, aiWindowMs);
+
+  const allowedOrigins = parseAllowedOrigins(
+    options.allowedOrigins ?? process.env.ALLOWED_ORIGINS,
+    options.appUrl ?? process.env.APP_URL,
+  );
+  const cspHeader = buildContentSecurityPolicy(prodMode);
+
+  const resolveGeminiServerKey = () =>
+    (options.geminiApiKey !== undefined ? options.geminiApiKey : process.env.GEMINI_API_KEY)?.trim() || '';
+
   const app = express();
   app.disable('x-powered-by');
 
@@ -98,13 +164,50 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Content-Security-Policy', cspHeader);
     next();
   });
 
-  app.use(express.json({ limit: '1mb' }));
+  // CORS strict pentru /api/* (fără wildcard '*'; permite doar same-origin sau originile din ALLOWED_ORIGINS / APP_URL)
+  app.use('/api', (req, res, next) => {
+    const originHeader = req.headers.origin;
+    if (typeof originHeader === 'string' && originHeader.trim().length > 0) {
+      res.setHeader('Vary', 'Origin');
+      const hostHeader = req.headers.host;
+      const sameOrigin = hostHeader ? `${req.protocol}://${hostHeader}` : '';
+      const isAllowed = originHeader === sameOrigin || allowedOrigins.has(originHeader);
+      if (!isAllowed) {
+        res.status(403).json({
+          error: 'Origine respinsă de politica strictă CORS.',
+          code: 'CORS_FORBIDDEN',
+        });
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', originHeader);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Access-Control-Max-Age', '600');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
-  // Tratare sigură pentru JSON malformat fără expunere de stack trace
+  app.use(express.json({ limit: '512kb' }));
+
+  // Tratare sigură pentru JSON malformat sau payload prea mare fără expunere de stack trace
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'type' in err &&
+      (err as { type?: unknown }).type === 'entity.too.large'
+    ) {
+      res.status(413).json({ error: 'Payload-ul depășește limita maximă admisă (512 KB).' });
+      return;
+    }
     if (err instanceof SyntaxError && 'body' in err) {
       res.status(400).json({ error: 'Corp JSON invalid sau malformat.' });
       return;
@@ -112,39 +215,74 @@ async function startServer() {
     next(err);
   });
 
-  // Healthcheck fără expunere de secrete
+  const requireAuth = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const user = await authService.verifyBearerHeader(req.headers.authorization);
+    if (!user) {
+      res.setHeader('WWW-Authenticate', 'Bearer realm="InvestMind"');
+      res.status(401).json({
+        error: 'Autentificare necesară. Furnizează un token Bearer valid.',
+        code: 'UNAUTHORIZED',
+      });
+      return;
+    }
+    req.authUser = user;
+    next();
+  };
+
+  const enforceAiRateLimit = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const ownerKey = req.authUser?.ownerId || req.ip || 'anonymous';
+    const result = aiRateLimiter.consume(`${ownerKey}:${req.ip || ''}`);
+    res.setHeader('X-RateLimit-Limit', String(result.limit));
+    res.setHeader('X-RateLimit-Remaining', String(result.remaining));
+    if (!result.allowed) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds));
+      res.status(429).json({
+        error: `Ai depășit limita de ${result.limit} cereri AI pe minut. Reîncearcă peste ${result.retryAfterSeconds} secunde.`,
+        code: 'RATE_LIMITED',
+      });
+      return;
+    }
+    next();
+  };
+
+  // Healthcheck public fără expunere de secrete sau date personale
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
-      serverGeminiAvailable: Boolean(
-        process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0,
-      ),
+      serverGeminiAvailable: resolveGeminiServerKey().length > 0,
       encryptedVaultReady: true,
+      authRequired: true,
     });
   });
 
-  // Seif criptat AES-256-GCM pentru chei API (nu returnează niciodată cheia în clar)
-  app.get('/api/security/keys', (_req, res) => {
-    res.json(secretVault.listStatuses());
+  // Verificare sesiune autentificată (fără a returna secretul)
+  app.get('/api/auth/session', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.authUser!;
+    res.json({
+      authenticated: true,
+      mode: user.mode,
+      ownerId: user.ownerId,
+    });
   });
 
-  app.put('/api/security/keys/:provider', (req, res) => {
+  // Seif criptat AES-256-GCM pentru chei API (izolat strict pe ownerId autentificat)
+  app.get('/api/security/keys', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json(secretVault.listStatuses(req.authUser!.ownerId));
+  });
+
+  app.put('/api/security/keys/:provider', requireAuth, (req: AuthenticatedRequest, res) => {
     const provider = validateVaultProvider(req.params.provider);
     if (!provider) {
       res.status(400).json({ error: 'Furnizor API necunoscut sau nepermis.' });
       return;
     }
-    if (!req.body || typeof req.body !== 'object' || hasUnsafePrototypeKeys(req.body)) {
-      res.status(400).json({ error: 'Payload invalid.' });
-      return;
-    }
-    const validation = validateApiKeyInput((req.body as { apiKey?: unknown }).apiKey);
+    const validation = validateVaultKeyPayload(req.body);
     if (!validation.ok) {
       res.status(400).json({ error: validation.error });
       return;
     }
     try {
-      const status = secretVault.saveKey(provider, validation.key);
+      const status = secretVault.saveKey(provider, validation.key, req.authUser!.ownerId);
       res.json(status);
     } catch (err) {
       res.status(400).json({
@@ -153,33 +291,59 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/security/keys/:provider', (req, res) => {
+  app.delete('/api/security/keys/:provider', requireAuth, (req: AuthenticatedRequest, res) => {
     const provider = validateVaultProvider(req.params.provider);
     if (!provider) {
       res.status(400).json({ error: 'Furnizor API necunoscut sau nepermis.' });
       return;
     }
-    secretVault.deleteKey(provider);
+    secretVault.deleteKey(provider, req.authUser!.ownerId);
     res.status(204).end();
   });
 
-  // Proxy intern sigur către backend-ul Python FastAPI (fără SSRF; ținta este fixă)
-  app.use('/api/py', async (req, res) => {
+  // Proxy intern autentificat către backend-ul Python FastAPI (elimină orice owner_id client-side)
+  app.use('/api/py', requireAuth, async (req: AuthenticatedRequest, res) => {
     const safeSuffix = validateSafePySuffix(req.url);
     if (!safeSuffix) {
       res.status(400).json({ detail: 'Cale API invalidă.' });
       return;
     }
-    const targetUrl = `${PYTHON_BACKEND_URL}${safeSuffix}`;
+
+    const forwardSuffix = sanitizePyForwardPath(safeSuffix);
+    const targetUrl = `${pythonBackendUrl}${forwardSuffix}`;
+    const hasBody = !['GET', 'HEAD'].includes(req.method.toUpperCase());
+
+    let forwardBody: string | undefined;
+    if (hasBody) {
+      if (
+        !req.body ||
+        typeof req.body !== 'object' ||
+        Array.isArray(req.body) ||
+        hasUnsafePrototypeKeys(req.body)
+      ) {
+        res.status(400).json({ detail: 'Payload JSON invalid.' });
+        return;
+      }
+      const sanitizedObj = { ...(req.body as Record<string, unknown>) };
+      delete sanitizedObj.owner_id;
+      forwardBody = JSON.stringify(sanitizedObj);
+    }
+
+    const upstreamToken = authService.createUpstreamToken(req.authUser!);
     try {
-      const hasBody = !['GET', 'HEAD'].includes(req.method.toUpperCase());
-      const upstream = await fetchWithTimeout(targetUrl, {
-        method: req.method,
-        headers: {
-          'Content-Type': 'application/json',
+      const upstream = await fetchWithTimeout(
+        targetUrl,
+        {
+          method: req.method,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${upstreamToken}`,
+          },
+          body: forwardBody,
         },
-        body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
-      });
+        15_000,
+        fetchFn,
+      );
       const contentType = upstream.headers.get('content-type') || 'application/json';
       if (upstream.status === 204) {
         res.status(204).end();
@@ -189,14 +353,14 @@ async function startServer() {
       res.status(upstream.status).type(contentType).send(text);
     } catch {
       res.status(503).json({
-        detail: 'Backend-ul Python FastAPI nu răspunde. Verifică dacă serviciul rulează pe portul 8000.',
+        detail: 'Backend-ul Python FastAPI nu răspunde. Verifică dacă serviciul rulează.',
         code: 'UPSTREAM_UNAVAILABLE',
       });
     }
   });
 
   // Proxy securizat pentru furnizorii externi de date bursiere (cheile rămân criptate pe server)
-  app.get('/api/market/:provider/profile/:ticker', async (req, res) => {
+  app.get('/api/market/:provider/profile/:ticker', requireAuth, async (req: AuthenticatedRequest, res) => {
     const provider = validateMarketProxyProvider(req.params.provider);
     if (!provider) {
       res.status(400).json({ error: 'Furnizor de date bursiere invalid.' });
@@ -213,7 +377,10 @@ async function startServer() {
       alphavantage: process.env.ALPHA_VANTAGE_API_KEY,
       finnhub: process.env.FINNHUB_API_KEY,
     };
-    const apiKey = secretVault.getDecryptedKey(provider) || envKeys[provider]?.trim() || null;
+    const apiKey =
+      secretVault.getDecryptedKey(provider, req.authUser!.ownerId) ||
+      envKeys[provider]?.trim() ||
+      null;
     if (!apiKey) {
       res.status(400).json({
         code: 'CONFIG',
@@ -228,6 +395,7 @@ async function startServer() {
           `https://financialmodelingprep.com/api/v3/profile/${encodeURIComponent(symbol)}?apikey=${encodeURIComponent(apiKey)}`,
           { method: 'GET' },
           10_000,
+          fetchFn,
         );
         if (upstream.status === 429) {
           res.status(429).json({ error: 'Limita de apeluri FMP a fost atinsă.' });
@@ -266,6 +434,7 @@ async function startServer() {
           `https://www.alphavantage.co/query?function=OVERVIEW&symbol=${encodeURIComponent(symbol)}&apikey=${encodeURIComponent(apiKey)}`,
           { method: 'GET' },
           10_000,
+          fetchFn,
         );
         if (!upstream.ok) {
           res.status(502).json({ error: `Alpha Vantage a returnat HTTP ${upstream.status}.` });
@@ -324,11 +493,11 @@ async function startServer() {
         return;
       }
 
-      // Finnhub
       const upstream = await fetchWithTimeout(
         `https://finnhub.io/api/v1/stock/profile2?symbol=${encodeURIComponent(symbol)}&token=${encodeURIComponent(apiKey)}`,
         { method: 'GET' },
         10_000,
+        fetchFn,
       );
       if (upstream.status === 429) {
         res.status(429).json({
@@ -361,8 +530,11 @@ async function startServer() {
     }
   });
 
-  // Proxy securizat pentru furnizorii AI cu cheie proprie criptată pe server (Zero chei în browser)
-  app.post('/api/ai/chat', async (req, res) => {
+  // Protecție globală pentru toate rutele /api/ai/* (autentificare obligatorie + rate limiting)
+  app.use('/api/ai', requireAuth, enforceAiRateLimit);
+
+  // Proxy securizat pentru furnizorii AI cu cheie proprie criptată pe server
+  app.post('/api/ai/chat', async (req: AuthenticatedRequest, res) => {
     const validated = validateAiChatRequest(req.body);
     if (!validated.ok) {
       res.status(400).json({ error: validated.error });
@@ -370,7 +542,7 @@ async function startServer() {
     }
     const { provider, model, systemInstruction, messages } = validated.data;
     const vaultProvider = provider === 'gemini_direct' ? 'gemini' : provider;
-    const apiKey = secretVault.getDecryptedKey(vaultProvider);
+    const apiKey = secretVault.getDecryptedKey(vaultProvider, req.authUser!.ownerId);
 
     if (!apiKey) {
       res.status(400).json({
@@ -399,6 +571,7 @@ async function startServer() {
             }),
           },
           25_000,
+          fetchFn,
         );
         const payload = (await upstream.json().catch(() => ({}))) as {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
@@ -437,6 +610,7 @@ async function startServer() {
             }),
           },
           25_000,
+          fetchFn,
         );
         const payload = (await upstream.json().catch(() => ({}))) as {
           content?: Array<{ type: string; text?: string }>;
@@ -479,6 +653,7 @@ async function startServer() {
           }),
         },
         25_000,
+        fetchFn,
       );
       const payload = (await upstream.json().catch(() => ({}))) as {
         choices?: Array<{ message?: { content?: string } }>;
@@ -501,14 +676,16 @@ async function startServer() {
     }
   });
 
-  // Endpoint server-side pentru Google Gemini (folosește cheia injectată de mediu + suport nativ Function Calling)
-  app.post('/api/ai/gemini', async (req, res) => {
-    if (!req.body || typeof req.body !== 'object' || hasUnsafePrototypeKeys(req.body)) {
-      res.status(400).json({ error: 'Payload invalid.' });
+  // Endpoint server-side pentru Google Gemini (folosește cheia GEMINI_API_KEY a serverului)
+  app.post('/api/ai/gemini', async (req: AuthenticatedRequest, res) => {
+    const validated = validateGeminiServerRequest(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
       return;
     }
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey || apiKey.trim().length === 0) {
+
+    const apiKey = resolveGeminiServerKey();
+    if (!apiKey) {
       res.status(400).json({
         error:
           'Cheia GEMINI_API_KEY nu este configurată pe server. Poți introduce propria cheie criptată în Setări AI sau poți configura secretul în AI Studio.',
@@ -516,18 +693,8 @@ async function startServer() {
       return;
     }
 
-    const { messages, contents, systemInstruction, model, toolDeclarations } = req.body ?? {};
-    const hasRawContents = Array.isArray(contents) && contents.length > 0;
-    const hasMessages = Array.isArray(messages) && messages.length > 0;
-
-    if (!hasRawContents && !hasMessages) {
-      res.status(400).json({ error: 'Lista de mesaje sau contents este invalidă sau goală.' });
-      return;
-    }
-
-    const allowedModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-    const selectedModel =
-      typeof model === 'string' && allowedModels.includes(model) ? model : 'gemini-4-hydrogen';
+    const { messages, contents, systemInstruction, model, toolDeclarations } = validated.data;
+    const selectedModel = model ?? 'gemini-4-hydrogen';
 
     try {
       const ai = new GoogleGenAI({
@@ -539,47 +706,23 @@ async function startServer() {
         },
       });
 
-      const formattedContents: Content[] = hasRawContents
-        ? (contents as unknown[])
-            .slice(0, 40)
-            .filter((item): item is Content => {
-              return (
-                typeof item === 'object' &&
-                item !== null &&
-                Array.isArray((item as { parts?: unknown }).parts)
-              );
-            })
-        : (messages as unknown[])
-            .slice(0, 40)
-            .filter((m: unknown): m is { role: string; content: string } => {
-              return (
-                typeof m === 'object' &&
-                m !== null &&
-                typeof (m as { role?: unknown }).role === 'string' &&
-                typeof (m as { content?: unknown }).content === 'string'
-              );
-            })
-            .map((m) => ({
-              role: m.role === 'assistant' ? 'model' : 'user',
-              parts: [{ text: m.content.slice(0, 12000) }],
-            }));
-
-      if (formattedContents.length === 0) {
-        res.status(400).json({ error: 'Nu există mesaje valide pentru procesare.' });
-        return;
-      }
+      const formattedContents: Content[] = contents && contents.length > 0
+        ? (contents as unknown as Content[])
+        : (messages ?? []).map((m) => ({
+            role: m.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: m.content.slice(0, 12000) }],
+          }));
 
       const toolsConfig =
-        Array.isArray(toolDeclarations) && toolDeclarations.length > 0
-          ? [{ functionDeclarations: toolDeclarations.slice(0, 20) as FunctionDeclaration[] }]
+        toolDeclarations && toolDeclarations.length > 0
+          ? [{ functionDeclarations: toolDeclarations as unknown as FunctionDeclaration[] }]
           : undefined;
 
       const response = await ai.models.generateContent({
         model: selectedModel,
         contents: formattedContents,
         config: {
-          systemInstruction:
-            typeof systemInstruction === 'string' ? systemInstruction.slice(0, 16000) : undefined,
+          systemInstruction,
           tools: toolsConfig,
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
@@ -605,30 +748,27 @@ async function startServer() {
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Eroare necunoscută la apelul Gemini.';
-      console.error('[InvestMind /api/ai/gemini] Eroare procesare cerere AI:', message);
+      console.error('[InvestMind /api/ai/gemini] Eroare procesare cerere AI.');
       res.status(502).json({ error: `Eroare Gemini API: ${message}` });
     }
   });
 
-  // Endpoint server-side pentru rezumarea și clasificarea știrilor pe companii (Gemini 4 Hydrogen)
-  app.post('/api/ai/summarize-news', async (req, res) => {
-    if (!req.body || typeof req.body !== 'object' || hasUnsafePrototypeKeys(req.body)) {
-      res.status(400).json({ error: 'Payload invalid.' });
+  // Endpoint server-side pentru rezumarea și clasificarea știrilor pe companii
+  app.post('/api/ai/summarize-news', async (req: AuthenticatedRequest, res) => {
+    const validated = validateSummarizeNewsRequest(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
       return;
     }
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey || apiKey.trim().length === 0) {
+
+    const apiKey = resolveGeminiServerKey();
+    if (!apiKey) {
       res.json({ fallback: true });
       return;
     }
 
-    const { ticker, companyName, title, summary, mode, items } = req.body ?? {};
-    const safeTicker = validateTickerSymbol(ticker);
-    if (!safeTicker) {
-      res.status(400).json({ error: 'Simbolul companiei este invalid sau lipsește.' });
-      return;
-    }
-    const safeCompany = typeof companyName === 'string' ? companyName.trim().slice(0, 120) : safeTicker;
+    const { safeTicker, companyName, title, summary, mode, items } = validated.data;
+    const safeCompany = companyName && companyName.length > 0 ? companyName : safeTicker;
 
     try {
       const ai = new GoogleGenAI({
@@ -645,7 +785,7 @@ async function startServer() {
           ? `Ești analist financiar educativ pentru InvestMind. Rezumă obiectiv în limba română (maxim 3 propoziții clare, fără sfaturi directe de cumpărare/vânzare) următoarele știri despre ${safeTicker} (${safeCompany}) și clasifică sentimentul general STRICT ca unul dintre cuvintele: pozitiv, neutru, negativ.\n\nȘtiri:\n${items
               .slice(0, 5)
               .map(
-                (n: { title?: string; summary?: string }, i: number) =>
+                (n, i) =>
                   `${i + 1}. ${String(n.title ?? '').slice(0, 200)} — ${String(n.summary ?? '').slice(0, 400)}`,
               )
               .join('\n')}\n\nRăspunde strict în JSON valid: {"sentiment":"pozitiv|neutru|negativ","aiSummary":"...","aiKeyTakeaway":"..."}`
@@ -683,14 +823,15 @@ async function startServer() {
   });
 
   // Endpoint server-side pentru analiză aprofundată companie (rezumat conferință + analiză Bull vs. Bear)
-  app.post('/api/ai/company-insights', async (req, res) => {
-    if (!req.body || typeof req.body !== 'object' || hasUnsafePrototypeKeys(req.body)) {
-      res.status(400).json({ error: 'Payload invalid.' });
+  app.post('/api/ai/company-insights', async (req: AuthenticatedRequest, res) => {
+    const validated = validateCompanyInsightsRequest(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
       return;
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey || apiKey.trim().length === 0) {
+    const apiKey = resolveGeminiServerKey();
+    if (!apiKey) {
       res.status(400).json({
         error:
           'Cheia GEMINI_API_KEY nu este configurată pe server. Se poate folosi doar sinteza deterministă locală.',
@@ -698,21 +839,9 @@ async function startServer() {
       return;
     }
 
-    const { mode, ticker, companyName, contextSummary } = req.body ?? {};
-    const safeTicker = validateTickerSymbol(ticker);
-    if (!safeTicker) {
-      res.status(400).json({ error: 'Simbolul companiei este invalid sau lipsește.' });
-      return;
-    }
-    if (mode !== 'transcript' && mode !== 'bull_bear') {
-      res.status(400).json({ error: 'Mod invalid (permis: transcript sau bull_bear).' });
-      return;
-    }
-
-    const safeCompany =
-      typeof companyName === 'string' ? companyName.trim().slice(0, 120) : safeTicker;
-    const safeContext =
-      typeof contextSummary === 'string' ? contextSummary.trim().slice(0, 6000) : '';
+    const { mode, safeTicker, companyName, contextSummary } = validated.data;
+    const safeCompany = companyName && companyName.length > 0 ? companyName : safeTicker;
+    const safeContext = (contextSummary ?? '').trim();
 
     try {
       const ai = new GoogleGenAI({
@@ -847,12 +976,12 @@ async function startServer() {
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Eroare la apelul Gemini API.';
-      console.error('[InvestMind /api/ai/company-insights] Eroare:', msg);
+      console.error('[InvestMind /api/ai/company-insights] Eroare procesare analiză.');
       res.status(502).json({ error: `Eroare Gemini API: ${msg}` });
     }
   });
 
-  // Proxy server-side cu cache (15 min) pentru date macro oficiale publice (BNR, FRED CSV, BCE, Eurostat)
+  // Proxy public cu cache (15 min) pentru date macro oficiale publice (BNR, FRED CSV, BCE, Eurostat)
   let serverMacroCache: {
     expiresAt: number;
     payload: Record<string, unknown>;
@@ -880,13 +1009,13 @@ async function startServer() {
     let bceOk = false;
     let bceDate = todayIso;
 
-    // 1. BNR XML public (EUR/RON și USD/RON)
     const fetchBnrTask = (async () => {
       try {
         const bnrRes = await fetchWithTimeout(
           'https://www.bnr.ro/nbrfxrates.xml',
           { method: 'GET', headers: { Accept: 'application/xml, text/xml' } },
           4000,
+          fetchFn,
         );
         if (!bnrRes.ok) return;
         const xml = await bnrRes.text();
@@ -913,7 +1042,6 @@ async function startServer() {
       }
     })();
 
-    // 2. FRED public CSV (DGS2, DGS10, VIXCLS, DCOILBRENTEU, FEDFUNDS)
     const fredSeries: Array<{ id: string; code: string }> = [
       { id: 'us_2y', code: 'DGS2' },
       { id: 'us_10y', code: 'DGS10' },
@@ -928,6 +1056,7 @@ async function startServer() {
             `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(s.code)}`,
             { method: 'GET' },
             4000,
+            fetchFn,
           );
           if (!fredRes.ok) return;
           const csvText = await fredRes.text();
@@ -954,13 +1083,13 @@ async function startServer() {
       }),
     );
 
-    // 3. BCE Data Portal SDMX CSV (DFR)
     const fetchBceTask = (async () => {
       try {
         const bceRes = await fetchWithTimeout(
           'https://data-api.ecb.europa.eu/service/data/FM/B.U2.EUR.4F.KR.DFR.LEV?lastNObservations=1&format=csvdata',
           { method: 'GET' },
           4000,
+          fetchFn,
         );
         if (!bceRes.ok) return;
         const csv = await bceRes.text();
@@ -1047,6 +1176,58 @@ async function startServer() {
     res.json(payload);
   });
 
+  return { app, authService, secretVault };
+}
+
+function maybeStartPythonBackend(tokenFilePath: string): ChildProcess | null {
+  if (process.env.PYTHON_BACKEND_URL) {
+    return null;
+  }
+  const backendDir = path.resolve(__dirname, 'backend');
+  const uvicornPath = path.join(backendDir, '.venv', 'bin', 'uvicorn');
+  if (!fs.existsSync(uvicornPath)) {
+    return null;
+  }
+  const child = spawn(
+    uvicornPath,
+    ['app.main:app', '--host', '127.0.0.1', '--port', '8000'],
+    {
+      cwd: backendDir,
+      env: {
+        ...process.env,
+        INVESTMIND_AUTH_TOKEN_FILE: tokenFilePath,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
+    },
+  );
+  child.stdout?.on('data', (chunk) => {
+    process.stdout.write(`[Python FastAPI] ${chunk.toString()}`);
+  });
+  child.stderr?.on('data', (chunk) => {
+    process.stderr.write(`[Python FastAPI] ${chunk.toString()}`);
+  });
+  return child;
+}
+
+async function startServer() {
+  const { app, authService } = createExpressApp();
+  const pythonChild = maybeStartPythonBackend(authService.tokenFilePath);
+  const stopPython = () => {
+    if (pythonChild && !pythonChild.killed) {
+      pythonChild.kill('SIGTERM');
+    }
+  };
+  process.on('exit', stopPython);
+  process.on('SIGINT', () => {
+    stopPython();
+    process.exit(0);
+  });
+  process.on('SIGTERM', () => {
+    stopPython();
+    process.exit(0);
+  });
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1063,11 +1244,18 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[InvestMind] Server pornit pe http://0.0.0.0:${PORT}`);
+    console.log(
+      `[InvestMind] Server pornit pe http://0.0.0.0:${PORT} (autentificare locală/Firebase activă)`,
+    );
   });
 }
 
-startServer().catch((err) => {
-  console.error('[InvestMind] Eroare fatală la pornirea serverului:', err);
-  process.exit(1);
-});
+const isEntrypoint =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === __filename;
+
+if (isEntrypoint && process.env.INVESTMIND_DISABLE_AUTO_START !== '1') {
+  startServer().catch((err) => {
+    console.error('[InvestMind] Eroare fatală la pornirea serverului:', err);
+    process.exit(1);
+  });
+}

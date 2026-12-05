@@ -1,8 +1,8 @@
-"""Scheme Pydantic v2 pentru endpoint-urile de piață, dividende, portofoliu și chei AI."""
+"""Scheme Pydantic v2 stricte pentru endpoint-urile de piață, dividende, portofoliu și chei AI."""
 from __future__ import annotations
 
 from typing import Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 CurrencyCode = Literal["USD", "EUR", "RON"]
 TimeframeKey = Literal["1L", "6L", "1A", "5A", "MAX"]
@@ -119,8 +119,9 @@ class SearchResponse(BaseModel):
 
 
 class TransactionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str | None = Field(default=None, max_length=128)
-    owner_id: str = Field(default="default", min_length=1, max_length=128)
     ticker: str = Field(min_length=1, max_length=16)
     type: TransactionType
     quantity: float = Field(gt=0, le=1_000_000_000)
@@ -140,6 +141,8 @@ class TransactionCreate(BaseModel):
 
 
 class TransactionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     ticker: str = Field(min_length=1, max_length=16)
     type: TransactionType
     quantity: float = Field(gt=0, le=1_000_000_000)
@@ -174,7 +177,19 @@ class TransactionRecord(BaseModel):
 
 
 class ApiKeyUpsertRequest(BaseModel):
-    api_key: str = Field(min_length=4, max_length=512)
+    model_config = ConfigDict(extra="forbid")
+
+    api_key: str = Field(min_length=8, max_length=512)
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_no_control_chars(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 8:
+            raise ValueError("Cheia API trebuie să conțină minim 8 caractere.")
+        if any(ch in cleaned for ch in ("\r", "\n", "\0", "\t")):
+            raise ValueError("Cheia API conține caractere de control nepermise.")
+        return cleaned
 
 
 class ApiKeyStatusResponse(BaseModel):
@@ -195,8 +210,9 @@ AlertCondition = Literal[
 
 
 class PriceAlertCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str | None = Field(default=None, max_length=128)
-    owner_id: str = Field(default="default", min_length=1, max_length=128)
     ticker: str = Field(min_length=1, max_length=16)
     condition: AlertCondition
     target_price: float = Field(gt=0, le=10_000_000)
@@ -216,6 +232,8 @@ class PriceAlertCreate(BaseModel):
 
 
 class PriceAlertUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     ticker: str = Field(min_length=1, max_length=16)
     condition: AlertCondition
     target_price: float = Field(gt=0, le=10_000_000)
@@ -244,4 +262,3 @@ class PriceAlertRecord(BaseModel):
     note: str
     created_at: str
     acknowledged_at: str | None = None
-

@@ -9,6 +9,7 @@
  * Securitate: Nicio cheie API nu este stocată sau transmisă din browser către furnizorii externi.
  */
 import { validateLocalAiEndpointUrl } from '../../utils/urlSanitizer';
+import { authorizedFetch } from '../security/authClient';
 import type {
   AiProviderDescriptor,
   AiProviderId,
@@ -34,7 +35,7 @@ export async function callGeminiServerWithTools(params: {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), params.timeoutMs ?? 15000);
   try {
-    const res = await fetch('/api/ai/gemini', {
+    const res = await authorizedFetch('/api/ai/gemini', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
@@ -126,7 +127,7 @@ class GeminiServerAdapter implements IAiProviderAdapter {
     systemInstruction,
     model,
   }: Parameters<IAiProviderAdapter['sendMessage']>[0]): Promise<string> {
-    const res = await fetch('/api/ai/gemini', {
+    const res = await authorizedFetch('/api/ai/gemini', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages, systemInstruction, model }),
@@ -156,7 +157,7 @@ class ServerProxiedAiAdapter implements IAiProviderAdapter {
     systemInstruction,
     model,
   }: Parameters<IAiProviderAdapter['sendMessage']>[0]): Promise<string> {
-    const res = await fetch('/api/ai/chat', {
+    const res = await authorizedFetch('/api/ai/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

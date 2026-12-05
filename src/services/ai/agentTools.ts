@@ -16,6 +16,7 @@ import { EDUCATIONAL_LESSONS } from '../../data/lessonsData';
 import { MOCK_COMPANIES } from '../../data/mockCompanies';
 import { MOCK_NEWS_BY_TICKER } from '../../data/mockNews';
 import { searchGlossaryExplanations } from '../../utils/explanationEngine';
+import { authorizedFetch } from '../security/authClient';
 import type {
   CompanyNewsItem,
   CompanyProfile,
@@ -298,7 +299,7 @@ export async function fetchNewsForTicker(
 
   if (providerId === 'yfinance_fastapi') {
     try {
-      const res = await fetch(`/api/py/news/${encodeURIComponent(symbol)}`);
+      const res = await authorizedFetch(`/api/py/news/${encodeURIComponent(symbol)}`);
       if (res.ok) {
         const payload = (await res.json()) as {
           items?: CompanyNewsItem[];

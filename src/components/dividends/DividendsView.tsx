@@ -47,7 +47,11 @@ import { DripComparisonChart } from '../common/Charts';
 import { ExplanationTrigger } from '../common/ExplanationTrigger';
 import { SourceAttribution } from '../common/SourceAttribution';
 import { PortfolioSwitcherBar } from '../portfolio/PortfolioSwitcherBar';
+import { DividendPatternCalendarSection } from './DividendPatternCalendarSection';
 import { DividendTrackerProSections } from './DividendTrackerProSections';
+import { DividendYieldHeatmapSection } from './DividendYieldHeatmapSection';
+import { Next12MonthsDividendProjectionSection } from './Next12MonthsDividendProjectionSection';
+import { PortfolioDripSimulatorSection } from './PortfolioDripSimulatorSection';
 
 interface DividendsViewProps {
   company: CompanyProfile | null;
@@ -418,6 +422,36 @@ export function DividendsView({
         currentMonthlyNetInGoalCurrency={passiveGoal.currentMonthlyNetInGoalCurrency}
         onSelectTicker={onSelectTicker}
         onQuickAddTransaction={onQuickAddTransaction}
+        onExplain={onExplain}
+      />
+
+      <Next12MonthsDividendProjectionSection
+        positions={portfolio.positions}
+        companiesByTicker={companiesByTicker}
+        displayCurrency={portfolio.displayCurrency}
+        taxConfig={taxConfig}
+        commissionPercent={dividendCommissionPercent}
+        onSelectTicker={onSelectTicker}
+        onExplain={onExplain}
+      />
+
+      <DividendYieldHeatmapSection
+        positions={portfolio.positions}
+        companiesByTicker={companiesByTicker}
+        displayCurrency={portfolio.displayCurrency}
+        taxConfig={taxConfig}
+        commissionPercent={dividendCommissionPercent}
+        onSelectTicker={onSelectTicker}
+        onExplain={onExplain}
+      />
+
+      <DividendPatternCalendarSection
+        positions={portfolio.positions}
+        companiesByTicker={companiesByTicker}
+        displayCurrency={portfolio.displayCurrency}
+        taxConfig={taxConfig}
+        commissionPercent={dividendCommissionPercent}
+        onSelectTicker={onSelectTicker}
         onExplain={onExplain}
       />
 
@@ -1447,7 +1481,17 @@ export function DividendsView({
         </div>
       </section>
 
-      {/* Simulator DRIP */}
+      <PortfolioDripSimulatorSection
+        positions={portfolio.positions}
+        companiesByTicker={companiesByTicker}
+        displayCurrency={portfolio.displayCurrency}
+        taxConfig={taxConfig}
+        commissionPercent={dividendCommissionPercent}
+        onSelectTicker={onSelectTicker}
+        onExplain={onExplain}
+      />
+
+      {/* Simulator DRIP personalizat */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center dark:border-slate-800">
           <div>

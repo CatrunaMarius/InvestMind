@@ -45,7 +45,9 @@ import {
 import { ExplanationTrigger } from '../common/ExplanationTrigger';
 import { SourceAttribution } from '../common/SourceAttribution';
 import { PortfolioSwitcherBar } from '../portfolio/PortfolioSwitcherBar';
+import { MarketDropSimulatorSection } from './MarketDropSimulatorSection';
 import { MonteCarloChart } from './MonteCarloChart';
+import { SectorIndustryExposureSection } from './SectorIndustryExposureSection';
 
 interface AnalyticsViewProps {
   summary: PortfolioSummary;
@@ -715,6 +717,15 @@ export function AnalyticsView({
         </div>
       </section>
 
+      {/* Simulator scădere ipotetică de piață (Stress Test) */}
+      <MarketDropSimulatorSection
+        summary={summary}
+        companiesByTicker={companiesByTicker}
+        benchmark={benchmark}
+        onInspectCompany={onInspectCompany}
+        onExplain={onExplain}
+      />
+
       {/* 3. Comparare cu un benchmark */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
         <div className="mb-4 flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
@@ -1004,6 +1015,15 @@ export function AnalyticsView({
           </div>
         </section>
       </div>
+
+      {/* 4b. Expunere interactivă pe sectoare economice și industrii (Treemap / Radar) */}
+      <SectorIndustryExposureSection
+        summary={summary}
+        companiesByTicker={companiesByTicker}
+        thresholds={thresholds}
+        onInspectCompany={onInspectCompany}
+        onExplain={onExplain}
+      />
 
       {/* 5. Calculator Rebalansare */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">

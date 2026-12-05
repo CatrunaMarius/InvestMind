@@ -1,8 +1,9 @@
 /**
- * Utilitare de validare strictă a datelor primite pe server (Express routes).
- * Previne injecții, simboluri malformate, payload-uri supradimensionate,
- * poluare de prototip și SSRF.
+ * Utilitare de validare strictă bazate pe Zod pentru toate rutele Express.
+ * Previne câmpuri necunoscute (.strict()), injecții, simboluri malformate,
+ * payload-uri supradimensionate, poluare de prototip și SSRF.
  */
+import { z } from 'zod';
 import { VAULT_PROVIDER_IDS, type VaultProviderId } from './secretVault';
 
 const TICKER_REGEX = /^[A-Z0-9][A-Z0-9._-]{0,14}$/;
@@ -34,26 +35,36 @@ export function validateVaultProvider(raw: unknown): VaultProviderId | null {
     : null;
 }
 
+const vaultKeyBodySchema = z
+  .object({
+    apiKey: z
+      .string({ message: 'Cheia API trebuie să fie un șir de caractere.' })
+      .trim()
+      .min(8, 'Cheia API trebuie să conțină între 8 și 512 caractere.')
+      .max(512, 'Cheia API trebuie să conțină între 8 și 512 caractere.')
+      .refine((v) => !/[\r\n\0\t]/.test(v), {
+        message: 'Cheia API conține caractere de control nepermise.',
+      }),
+  })
+  .strict();
+
+export function validateVaultKeyPayload(
+  body: unknown,
+): { ok: true; key: string } | { ok: false; error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || hasUnsafePrototypeKeys(body)) {
+    return { ok: false, error: 'Payload JSON invalid pentru cheia API.' };
+  }
+  const parsed = vaultKeyBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message || 'Cheie API invalidă.' };
+  }
+  return { ok: true, key: parsed.data.apiKey };
+}
+
 export function validateApiKeyInput(
   raw: unknown,
 ): { ok: true; key: string } | { ok: false; error: string } {
-  if (typeof raw !== 'string') {
-    return { ok: false, error: 'Cheia API trebuie să fie un șir de caractere.' };
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length < 8 || trimmed.length > 512) {
-    return {
-      ok: false,
-      error: 'Cheia API trebuie să conțină între 8 și 512 caractere.',
-    };
-  }
-  if (/[\r\n\0\t]/.test(trimmed)) {
-    return {
-      ok: false,
-      error: 'Cheia API conține caractere de control nepermise.',
-    };
-  }
-  return { ok: true, key: trimmed };
+  return validateVaultKeyPayload({ apiKey: raw });
 }
 
 export function validateTickerSymbol(raw: unknown): string | null {
@@ -81,60 +92,174 @@ const DEFAULT_MODEL_BY_AI_PROXY: Record<AiProxyProviderId, string> = {
   grok: 'grok-3-mini',
 };
 
+const aiChatMessageSchema = z
+  .object({
+    role: z.enum(['user', 'assistant']),
+    content: z.string().trim().min(1).max(20_000),
+  })
+  .strict();
+
+const aiChatBodySchema = z
+  .object({
+    provider: z.enum(['gemini_direct', 'anthropic', 'openai', 'grok']),
+    model: z.string().trim().regex(MODEL_REGEX).optional(),
+    systemInstruction: z.string().max(20_000).optional(),
+    messages: z.array(aiChatMessageSchema).min(1).max(40),
+  })
+  .strict();
+
 export function validateAiChatRequest(
   body: unknown,
 ): { ok: true; data: ValidatedAiChatRequest } | { ok: false; error: string } {
   if (!body || typeof body !== 'object' || Array.isArray(body) || hasUnsafePrototypeKeys(body)) {
     return { ok: false, error: 'Payload JSON invalid pentru cererea AI.' };
   }
-  const rec = body as Record<string, unknown>;
-  const provider = rec.provider;
-  if (
-    provider !== 'gemini_direct' &&
-    provider !== 'anthropic' &&
-    provider !== 'openai' &&
-    provider !== 'grok'
-  ) {
-    return { ok: false, error: 'Furnizorul AI solicitat nu este suportat de proxy-ul securizat.' };
+  const parsed = aiChatBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: parsed.error.issues[0]?.message || 'Payload invalid pentru cererea AI.',
+    };
   }
-
-  if (!Array.isArray(rec.messages) || rec.messages.length === 0 || rec.messages.length > 40) {
-    return { ok: false, error: 'Lista de mesaje trebuie să conțină între 1 și 40 de elemente.' };
-  }
-
-  const cleanMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
-  for (const item of rec.messages) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      return { ok: false, error: 'Format invalid pentru un mesaj din conversație.' };
-    }
-    const msg = item as Record<string, unknown>;
-    const role = msg.role === 'assistant' ? 'assistant' : msg.role === 'user' ? 'user' : null;
-    if (!role || typeof msg.content !== 'string' || msg.content.trim().length === 0) {
-      return { ok: false, error: 'Fiecare mesaj trebuie să aibă rol valid și conținut nevid.' };
-    }
-    cleanMessages.push({
-      role,
-      content: msg.content.slice(0, 20_000),
-    });
-  }
-
-  const rawModel = typeof rec.model === 'string' ? rec.model.trim() : '';
-  const model = rawModel && MODEL_REGEX.test(rawModel)
-    ? rawModel
-    : DEFAULT_MODEL_BY_AI_PROXY[provider];
-
-  const systemInstruction =
-    typeof rec.systemInstruction === 'string' ? rec.systemInstruction.slice(0, 20_000) : '';
-
+  const { provider, model, systemInstruction, messages } = parsed.data;
   return {
     ok: true,
     data: {
       provider,
-      model,
-      systemInstruction,
-      messages: cleanMessages,
+      model: model || DEFAULT_MODEL_BY_AI_PROXY[provider],
+      systemInstruction: systemInstruction ?? '',
+      messages,
     },
   };
+}
+
+const geminiPartSchema = z
+  .object({
+    text: z.string().max(20_000).optional(),
+    functionCall: z.record(z.string(), z.unknown()).optional(),
+    functionResponse: z.record(z.string(), z.unknown()).optional(),
+  })
+  .passthrough();
+
+const geminiContentSchema = z
+  .object({
+    role: z.enum(['user', 'model']),
+    parts: z.array(geminiPartSchema).min(1).max(20),
+  })
+  .strict();
+
+const geminiToolDeclSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80),
+    description: z.string().max(1000).optional(),
+    parameters: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+
+const geminiServerBodySchema = z
+  .object({
+    model: z.enum(['gemini-4-hydrogen', 'gemini-3.1-flash-lite']).optional(),
+    systemInstruction: z.string().max(16_000).optional(),
+    messages: z.array(aiChatMessageSchema).min(1).max(40).optional(),
+    contents: z.array(geminiContentSchema).min(1).max(40).optional(),
+    toolDeclarations: z.array(geminiToolDeclSchema).max(20).optional(),
+  })
+  .strict()
+  .refine((v) => (v.contents && v.contents.length > 0) || (v.messages && v.messages.length > 0), {
+    message: 'Lista de mesaje sau contents este invalidă sau goală.',
+  });
+
+export function validateGeminiServerRequest(
+  body: unknown,
+):
+  | { ok: true; data: z.infer<typeof geminiServerBodySchema> }
+  | { ok: false; error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || hasUnsafePrototypeKeys(body)) {
+    return { ok: false, error: 'Payload JSON invalid pentru Gemini.' };
+  }
+  const parsed = geminiServerBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: parsed.error.issues[0]?.message || 'Payload invalid pentru /api/ai/gemini.',
+    };
+  }
+  return { ok: true, data: parsed.data };
+}
+
+const summarizeNewsItemSchema = z
+  .object({
+    title: z.string().max(300).optional(),
+    summary: z.string().max(1000).optional(),
+    publishedAt: z.string().max(64).optional(),
+    sentiment: z.enum(['pozitiv', 'neutru', 'negativ']).optional(),
+  })
+  .strict();
+
+const summarizeNewsBodySchema = z
+  .object({
+    ticker: z.string().trim().min(1).max(20),
+    companyName: z.string().trim().max(120).optional(),
+    title: z.string().max(300).optional(),
+    summary: z.string().max(1000).optional(),
+    publisher: z.string().max(120).optional(),
+    publishedAt: z.string().max(64).optional(),
+    mode: z.enum(['single', 'digest']).optional(),
+    items: z.array(summarizeNewsItemSchema).max(10).optional(),
+  })
+  .strict();
+
+export function validateSummarizeNewsRequest(
+  body: unknown,
+):
+  | { ok: true; data: z.infer<typeof summarizeNewsBodySchema> & { safeTicker: string } }
+  | { ok: false; error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || hasUnsafePrototypeKeys(body)) {
+    return { ok: false, error: 'Payload JSON invalid pentru rezumarea știrilor.' };
+  }
+  const parsed = summarizeNewsBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: parsed.error.issues[0]?.message || 'Payload invalid pentru rezumarea știrilor.',
+    };
+  }
+  const safeTicker = validateTickerSymbol(parsed.data.ticker);
+  if (!safeTicker) {
+    return { ok: false, error: 'Simbolul companiei este invalid sau lipsește.' };
+  }
+  return { ok: true, data: { ...parsed.data, safeTicker } };
+}
+
+const companyInsightsBodySchema = z
+  .object({
+    mode: z.enum(['transcript', 'bull_bear']),
+    ticker: z.string().trim().min(1).max(20),
+    companyName: z.string().trim().max(120).optional(),
+    contextSummary: z.string().max(6000).optional(),
+  })
+  .strict();
+
+export function validateCompanyInsightsRequest(
+  body: unknown,
+):
+  | { ok: true; data: z.infer<typeof companyInsightsBodySchema> & { safeTicker: string } }
+  | { ok: false; error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || hasUnsafePrototypeKeys(body)) {
+    return { ok: false, error: 'Payload JSON invalid pentru analiza companiei.' };
+  }
+  const parsed = companyInsightsBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: parsed.error.issues[0]?.message || 'Payload invalid pentru analiza companiei.',
+    };
+  }
+  const safeTicker = validateTickerSymbol(parsed.data.ticker);
+  if (!safeTicker) {
+    return { ok: false, error: 'Simbolul companiei este invalid sau lipsește.' };
+  }
+  return { ok: true, data: { ...parsed.data, safeTicker } };
 }
 
 export function validateSafePySuffix(rawUrl: string): string | null {
@@ -144,4 +269,17 @@ export function validateSafePySuffix(rawUrl: string): string | null {
     return null;
   }
   return cleaned;
+}
+
+/**
+ * Elimină parametrul owner_id din query și body înainte de a transmite cererea către FastAPI,
+ * astfel încât identitatea să provină exclusiv din tokenul Bearer verificat.
+ */
+export function sanitizePyForwardPath(safeSuffix: string): string {
+  const [pathname, query = ''] = safeSuffix.split('?', 2);
+  if (!query) return pathname;
+  const params = new URLSearchParams(query);
+  params.delete('owner_id');
+  const nextQuery = params.toString();
+  return nextQuery ? `${pathname}?${nextQuery}` : pathname;
 }

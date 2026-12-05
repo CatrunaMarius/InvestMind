@@ -18,6 +18,7 @@ import {
   type User,
 } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
+import { registerFirebaseTokenGetter } from '../services/security/authClient';
 
 export type SyncStatus = 'local' | 'syncing' | 'synced' | 'error';
 
@@ -73,12 +74,18 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
-      if (!nextUser) {
+      if (nextUser) {
+        registerFirebaseTokenGetter(() => nextUser.getIdToken());
+      } else {
+        registerFirebaseTokenGetter(null);
         setSyncStatus('local');
         setSyncError(null);
       }
     });
-    return () => unsub();
+    return () => {
+      registerFirebaseTokenGetter(null);
+      unsub();
+    };
   }, []);
 
   const setSyncState = useCallback((status: SyncStatus, error: string | null = null) => {

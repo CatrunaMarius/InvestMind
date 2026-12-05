@@ -80,6 +80,26 @@ describe('ServerSecretVault — criptare AES-256-GCM și izolare secrete', () =>
     const vault = new ServerSecretVault({ vaultDir: dir, masterSecret: 'master-test-123456' });
     assert.throws(() => vault.saveKey('fmp', 'short'), /minim 8 caractere/i);
   });
+
+  it('izolează strict cheile API între utilizatori diferiți (User A vs User B)', () => {
+    const dir = makeTempVaultDir();
+    const vault = new ServerSecretVault({
+      vaultDir: dir,
+      masterSecret: 'test-master-secret-32-chars-minimum',
+    });
+
+    vault.saveKey('openai', 'sk-user-a-secret-111111', 'user-a');
+    vault.saveKey('openai', 'sk-user-b-secret-222222', 'user-b');
+
+    assert.equal(vault.getDecryptedKey('openai', 'user-a'), 'sk-user-a-secret-111111');
+    assert.equal(vault.getDecryptedKey('openai', 'user-b'), 'sk-user-b-secret-222222');
+    assert.equal(vault.getDecryptedKey('openai', 'default'), null);
+
+    // Ștergerea cheii lui User A nu afectează User B
+    assert.equal(vault.deleteKey('openai', 'user-a'), true);
+    assert.equal(vault.getDecryptedKey('openai', 'user-a'), null);
+    assert.equal(vault.getDecryptedKey('openai', 'user-b'), 'sk-user-b-secret-222222');
+  });
 });
 
 describe('Validare strictă a datelor de intrare (server & sanitizare URL)', () => {

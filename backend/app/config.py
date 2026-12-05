@@ -40,6 +40,8 @@ class Settings:
     cache_ttl_search: int
     rate_limit_max_requests: int
     rate_limit_window_seconds: int
+    auth_token_file_path: Path | None = None
+    local_auth_token: str = ""
 
 
 def get_settings() -> Settings:
@@ -47,10 +49,14 @@ def get_settings() -> Settings:
         "ALLOWED_ORIGINS",
         "http://localhost:3000,http://127.0.0.1:3000",
     )
-    origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    origins = [
+        o.strip()
+        for o in raw_origins.split(",")
+        if o.strip() and o.strip() != "*"
+    ]
 
     app_url = os.getenv("APP_URL", "").strip()
-    if app_url and app_url != "MY_APP_URL" and app_url not in origins:
+    if app_url and app_url != "MY_APP_URL" and app_url != "*" and app_url not in origins:
         origins.append(app_url)
 
     db_raw = os.getenv("SQLITE_DB_PATH", "data/investmind.db").strip() or "data/investmind.db"
@@ -59,6 +65,14 @@ def get_settings() -> Settings:
         db_path = (BACKEND_DIR / db_path).resolve()
 
     vault_key_path = db_path.parent / ".vault.key"
+
+    auth_file_raw = os.getenv("INVESTMIND_AUTH_TOKEN_FILE", "").strip()
+    if auth_file_raw:
+        auth_token_file_path = Path(auth_file_raw)
+        if not auth_token_file_path.is_absolute():
+            auth_token_file_path = (BACKEND_DIR / auth_token_file_path).resolve()
+    else:
+        auth_token_file_path = db_path.parent / ".investmind-local.token"
 
     # Prețuri: 60-300s (implicit 180s = 3 minute), Fundamentale & Dividende: 24h (86400s)
     quote_ttl = min(max(_int_env("CACHE_TTL_QUOTE_SECONDS", 180, 60), 60), 300)
@@ -80,4 +94,6 @@ def get_settings() -> Settings:
         cache_ttl_search=_int_env("CACHE_TTL_SEARCH_SECONDS", 3600, 60),
         rate_limit_max_requests=_int_env("RATE_LIMIT_MAX_REQUESTS", 60, 1),
         rate_limit_window_seconds=_int_env("RATE_LIMIT_WINDOW_SECONDS", 60, 1),
+        auth_token_file_path=auth_token_file_path,
+        local_auth_token=os.getenv("INVESTMIND_LOCAL_AUTH_TOKEN", "").strip(),
     )

@@ -1,9 +1,13 @@
 /**
  * Client HTTP pentru endpoint-urile Python FastAPI:
- * - /portfolio (CRUD tranzacții în SQLite)
+ * - /portfolio (CRUD tranzacții în SQLite izolate pe token Bearer)
+ * - /alerts (CRUD alerte de preț izolate pe token Bearer)
  * - /ai-keys (stocare criptată Fernet AES a cheilor API pe server)
+ *
+ * Securitate: clientul NU trimite owner_id; identitatea este derivată exclusiv din tokenul Bearer.
  */
 import type { PriceAlert, PriceAlertCondition, Transaction } from '../../types/finance';
+import { authorizedFetch } from '../security/authClient';
 
 export interface BackendApiKeyStatus {
   provider: string;
@@ -17,17 +21,12 @@ function normalizeBase(baseUrl: string): string {
 }
 
 async function parseErrorMessage(res: Response, fallback: string): Promise<string> {
-  const body = (await res.json().catch(() => ({}))) as { detail?: string };
-  return body.detail || fallback;
+  const body = (await res.json().catch(() => ({}))) as { detail?: string; error?: string };
+  return body.detail || body.error || fallback;
 }
 
-export async function fetchBackendPortfolio(
-  baseUrl: string,
-  ownerId = 'default',
-): Promise<Transaction[]> {
-  const res = await fetch(
-    `${normalizeBase(baseUrl)}/portfolio?owner_id=${encodeURIComponent(ownerId)}`,
-  );
+export async function fetchBackendPortfolio(baseUrl: string): Promise<Transaction[]> {
+  const res = await authorizedFetch(`${normalizeBase(baseUrl)}/portfolio`);
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, `Eroare HTTP ${res.status} la citirea portofoliului.`));
   }
@@ -58,14 +57,12 @@ export async function fetchBackendPortfolio(
 export async function createBackendTransaction(
   baseUrl: string,
   tx: Transaction,
-  ownerId = 'default',
 ): Promise<Transaction> {
-  const res = await fetch(`${normalizeBase(baseUrl)}/portfolio`, {
+  const res = await authorizedFetch(`${normalizeBase(baseUrl)}/portfolio`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       id: tx.id,
-      owner_id: ownerId,
       ticker: tx.ticker,
       type: tx.type,
       quantity: tx.quantity,
@@ -86,10 +83,9 @@ export async function createBackendTransaction(
 export async function updateBackendTransaction(
   baseUrl: string,
   tx: Transaction,
-  ownerId = 'default',
 ): Promise<Transaction> {
-  const res = await fetch(
-    `${normalizeBase(baseUrl)}/portfolio/${encodeURIComponent(tx.id)}?owner_id=${encodeURIComponent(ownerId)}`,
+  const res = await authorizedFetch(
+    `${normalizeBase(baseUrl)}/portfolio/${encodeURIComponent(tx.id)}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -115,10 +111,9 @@ export async function updateBackendTransaction(
 export async function deleteBackendTransaction(
   baseUrl: string,
   txId: string,
-  ownerId = 'default',
 ): Promise<void> {
-  const res = await fetch(
-    `${normalizeBase(baseUrl)}/portfolio/${encodeURIComponent(txId)}?owner_id=${encodeURIComponent(ownerId)}`,
+  const res = await authorizedFetch(
+    `${normalizeBase(baseUrl)}/portfolio/${encodeURIComponent(txId)}`,
     { method: 'DELETE' },
   );
   if (!res.ok && res.status !== 404) {
@@ -129,7 +124,7 @@ export async function deleteBackendTransaction(
 export async function fetchEncryptedApiKeyStatuses(
   baseUrl = '/api/py',
 ): Promise<BackendApiKeyStatus[]> {
-  const res = await fetch(`${normalizeBase(baseUrl)}/ai-keys`);
+  const res = await authorizedFetch(`${normalizeBase(baseUrl)}/ai-keys`);
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, `Eroare HTTP ${res.status} la citirea stării cheilor.`));
   }
@@ -141,7 +136,7 @@ export async function saveEncryptedApiKey(
   apiKey: string,
   baseUrl = '/api/py',
 ): Promise<BackendApiKeyStatus> {
-  const res = await fetch(`${normalizeBase(baseUrl)}/ai-keys/${encodeURIComponent(provider)}`, {
+  const res = await authorizedFetch(`${normalizeBase(baseUrl)}/ai-keys/${encodeURIComponent(provider)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ api_key: apiKey }),
@@ -156,7 +151,7 @@ export async function deleteEncryptedApiKey(
   provider: string,
   baseUrl = '/api/py',
 ): Promise<void> {
-  const res = await fetch(`${normalizeBase(baseUrl)}/ai-keys/${encodeURIComponent(provider)}`, {
+  const res = await authorizedFetch(`${normalizeBase(baseUrl)}/ai-keys/${encodeURIComponent(provider)}`, {
     method: 'DELETE',
   });
   if (!res.ok && res.status !== 204) {
@@ -190,13 +185,8 @@ function mapBackendAlert(r: BackendAlertRow): PriceAlert {
   };
 }
 
-export async function fetchBackendAlerts(
-  baseUrl: string,
-  ownerId = 'default',
-): Promise<PriceAlert[]> {
-  const res = await fetch(
-    `${normalizeBase(baseUrl)}/alerts?owner_id=${encodeURIComponent(ownerId)}`,
-  );
+export async function fetchBackendAlerts(baseUrl: string): Promise<PriceAlert[]> {
+  const res = await authorizedFetch(`${normalizeBase(baseUrl)}/alerts`);
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, `Eroare HTTP ${res.status} la citirea alertelor.`));
   }
@@ -207,14 +197,12 @@ export async function fetchBackendAlerts(
 export async function createBackendAlert(
   baseUrl: string,
   alert: PriceAlert,
-  ownerId = 'default',
 ): Promise<PriceAlert> {
-  const res = await fetch(`${normalizeBase(baseUrl)}/alerts`, {
+  const res = await authorizedFetch(`${normalizeBase(baseUrl)}/alerts`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       id: alert.id,
-      owner_id: ownerId,
       ticker: alert.ticker,
       condition: alert.condition,
       target_price: alert.targetPrice,
@@ -234,10 +222,9 @@ export async function createBackendAlert(
 export async function updateBackendAlert(
   baseUrl: string,
   alert: PriceAlert,
-  ownerId = 'default',
 ): Promise<PriceAlert> {
-  const res = await fetch(
-    `${normalizeBase(baseUrl)}/alerts/${encodeURIComponent(alert.id)}?owner_id=${encodeURIComponent(ownerId)}`,
+  const res = await authorizedFetch(
+    `${normalizeBase(baseUrl)}/alerts/${encodeURIComponent(alert.id)}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -261,10 +248,9 @@ export async function updateBackendAlert(
 export async function deleteBackendAlert(
   baseUrl: string,
   alertId: string,
-  ownerId = 'default',
 ): Promise<void> {
-  const res = await fetch(
-    `${normalizeBase(baseUrl)}/alerts/${encodeURIComponent(alertId)}?owner_id=${encodeURIComponent(ownerId)}`,
+  const res = await authorizedFetch(
+    `${normalizeBase(baseUrl)}/alerts/${encodeURIComponent(alertId)}`,
     { method: 'DELETE' },
   );
   if (!res.ok && res.status !== 404) {

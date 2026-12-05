@@ -16,13 +16,22 @@ import type {
   DividendClassification,
   DividendCutRiskAssessment,
   DividendCutRiskSignal,
+  DividendPatternDateMarker,
   DividendSafetyAssessment,
   DividendSafetyFactor,
   DividendTaxConfig,
   DividendTaxRule,
+  DividendYieldHeatmapItem,
+  DividendYieldHeatmapSummary,
+  DividendYieldHeatmapTier,
   DripYearRow,
+  Next12MonthDividendItem,
+  Next12MonthDividendPoint,
+  Next12MonthsDividendProjection,
   PassiveIncomeGoalInput,
   PassiveIncomeGoalResult,
+  PortfolioDripHoldingResult,
+  PortfolioDripSimulationResult,
   PortfolioPosition,
   RealizedForecastMonthPoint,
   RealizedForecastYearPoint,
@@ -1290,3 +1299,701 @@ export function detectPortfolioDividendChanges(
     return b.effectiveDate.localeCompare(a.effectiveDate);
   });
 }
+
+/**
+ * Proiectează venitul lunar estimat din dividende pentru următoarele 12 luni calendaristice
+ * exclusiv pe baza deținerilor curente din portofoliu, cu defalcare brut / impozit / comision / net
+ * și contribuția fiecărei companii în fiecare lună.
+ */
+export function buildNext12MonthsDividendProjection(
+  positions: PortfolioPosition[],
+  companiesByTicker: Record<string, CompanyProfile>,
+  displayCurrency: CurrencyCode,
+  taxConfig: DividendTaxConfig = DEFAULT_DIVIDEND_TAX_CONFIG,
+  commissionPercent = 0,
+  referenceDateIso = '2026-12-01',
+): Next12MonthsDividendProjection {
+  const refDate = new Date(`${referenceDateIso}T00:00:00Z`);
+  const refYear = Number.isNaN(refDate.getTime()) ? 2026 : refDate.getUTCFullYear();
+  const refMonth = Number.isNaN(refDate.getTime()) ? 11 : refDate.getUTCMonth(); // 0..11
+
+  const months: Next12MonthDividendPoint[] = [];
+  let cumulativeGross = 0;
+  let cumulativeNet = 0;
+  let totalTax12M = 0;
+  let totalCommission12M = 0;
+
+  for (let offset = 1; offset <= 12; offset++) {
+    const d = new Date(Date.UTC(refYear, refMonth + offset, 15));
+    const year = d.getUTCFullYear();
+    const monthIndex = d.getUTCMonth() + 1;
+    const monthKey = `${year}-${String(monthIndex).padStart(2, '0')}`;
+    const shortLabel = `${SHORT_MONTHS_RO[monthIndex - 1]} ${String(year).slice(-2)}`;
+    const fullLabel = `${MONTH_NAMES_RO[monthIndex - 1] ?? `Luna ${monthIndex}`} ${year}`;
+
+    const items: Next12MonthDividendItem[] = [];
+    let grossSum = 0;
+    let taxSum = 0;
+    let commSum = 0;
+    let netSum = 0;
+
+    for (const pos of positions) {
+      if (pos.quantity <= 0) continue;
+      const company = companiesByTicker[pos.ticker];
+      if (!company || !company.dividend.paysDividend) continue;
+      const { dividend } = company;
+      if (!dividend.annualDividendPerShare || dividend.paymentMonths.length === 0) continue;
+      if (!dividend.paymentMonths.includes(monthIndex)) continue;
+
+      const perPayNative =
+        (pos.quantity * dividend.annualDividendPerShare) / dividend.paymentMonths.length;
+      const grossDisplay = convertCurrency(perPayNative, company.currency, displayCurrency);
+      const fees = calculateNetDividendWithFees(
+        grossDisplay,
+        company.country,
+        taxConfig,
+        commissionPercent,
+      );
+
+      grossSum += fees.grossAmount;
+      taxSum += fees.taxAmount;
+      commSum += fees.commissionAmount;
+      netSum += fees.netAmount;
+
+      items.push({
+        ticker: company.ticker,
+        companyName: company.name,
+        country: company.country,
+        grossAmountDisplay: fees.grossAmount,
+        taxAmountDisplay: fees.taxAmount,
+        commissionAmountDisplay: fees.commissionAmount,
+        netAmountDisplay: fees.netAmount,
+      });
+    }
+
+    items.sort((a, b) => b.netAmountDisplay - a.netAmountDisplay || a.ticker.localeCompare(b.ticker));
+
+    cumulativeGross += grossSum;
+    cumulativeNet += netSum;
+    totalTax12M += taxSum;
+    totalCommission12M += commSum;
+
+    months.push({
+      monthOffset: offset,
+      year,
+      monthIndex,
+      monthKey,
+      shortLabel,
+      fullLabel,
+      grossAmountDisplay: Number(grossSum.toFixed(2)),
+      taxAmountDisplay: Number(taxSum.toFixed(2)),
+      commissionAmountDisplay: Number(commSum.toFixed(2)),
+      netAmountDisplay: Number(netSum.toFixed(2)),
+      cumulativeGrossDisplay: Number(cumulativeGross.toFixed(2)),
+      cumulativeNetDisplay: Number(cumulativeNet.toFixed(2)),
+      items,
+    });
+  }
+
+  let peakMonth: Next12MonthsDividendProjection['peakMonth'] = null;
+  for (const m of months) {
+    if (m.grossAmountDisplay <= 0) continue;
+    if (!peakMonth || m.netAmountDisplay > peakMonth.netAmountDisplay) {
+      peakMonth = {
+        label: m.fullLabel,
+        netAmountDisplay: m.netAmountDisplay,
+        grossAmountDisplay: m.grossAmountDisplay,
+      };
+    }
+  }
+
+  const totalGross12M = Number(cumulativeGross.toFixed(2));
+  const totalNet12M = Number(cumulativeNet.toFixed(2));
+
+  return {
+    startMonthKey: months[0]?.monthKey ?? '',
+    months,
+    totalGross12M,
+    totalTax12M: Number(totalTax12M.toFixed(2)),
+    totalCommission12M: Number(totalCommission12M.toFixed(2)),
+    totalNet12M,
+    averageMonthlyGross: Number((totalGross12M / 12).toFixed(2)),
+    averageMonthlyNet: Number((totalNet12M / 12).toFixed(2)),
+    peakMonth,
+  };
+}
+
+function classifyYieldHeatmapTier(yieldPct: number | null): DividendYieldHeatmapTier {
+  if (yieldPct === null || yieldPct <= 0) return 'none';
+  if (yieldPct < 1.5) return 'low';
+  if (yieldPct < 3.5) return 'moderate';
+  if (yieldPct < 5.5) return 'high';
+  return 'very_high';
+}
+
+/**
+ * Construiește datele pentru harta termică a randamentelor de dividend pe deținerile curente din portofoliu.
+ */
+export function buildDividendYieldHeatmap(
+  positions: PortfolioPosition[],
+  companiesByTicker: Record<string, CompanyProfile>,
+  taxConfig: DividendTaxConfig = DEFAULT_DIVIDEND_TAX_CONFIG,
+  commissionPercent = 0,
+): DividendYieldHeatmapSummary {
+  const rawRows = positions.map((pos) => {
+    const company = companiesByTicker[pos.ticker];
+    const pays = Boolean(company?.dividend.paysDividend);
+    const currentYieldPercent = pays
+      ? company?.dividend.yieldPercent ??
+        (pos.marketValueDisplay > 0
+          ? Number(((pos.estimatedAnnualDividendDisplay / pos.marketValueDisplay) * 100).toFixed(2))
+          : 0)
+      : null;
+
+    const gross = Math.max(0, pos.estimatedAnnualDividendDisplay);
+    const fees =
+      gross > 0
+        ? calculateNetDividendWithFees(gross, pos.country, taxConfig, commissionPercent)
+        : { netAmount: 0 };
+
+    return {
+      ticker: pos.ticker,
+      companyName: pos.companyName,
+      sector: pos.sector,
+      country: pos.country,
+      currentYieldPercent:
+        currentYieldPercent !== null ? Number(currentYieldPercent.toFixed(2)) : null,
+      yieldOnCostPercent:
+        pays && typeof pos.yieldOnCostPercent === 'number'
+          ? Number(pos.yieldOnCostPercent.toFixed(2))
+          : null,
+      weightPercent: Number(pos.weightPercent.toFixed(2)),
+      marketValueDisplay: Number(pos.marketValueDisplay.toFixed(2)),
+      annualGrossDisplay: Number(gross.toFixed(2)),
+      annualNetDisplay: Number(fees.netAmount.toFixed(2)),
+      tier: classifyYieldHeatmapTier(currentYieldPercent),
+    };
+  });
+
+  const totalAnnualNetDisplay = Number(
+    rawRows.reduce((s, r) => s + r.annualNetDisplay, 0).toFixed(2),
+  );
+  const totalAnnualGross = rawRows.reduce((s, r) => s + r.annualGrossDisplay, 0);
+  const totalValue = rawRows.reduce((s, r) => s + r.marketValueDisplay, 0);
+
+  const items: DividendYieldHeatmapItem[] = rawRows
+    .map((r) => ({
+      ...r,
+      incomeSharePercent:
+        totalAnnualNetDisplay > 0
+          ? Number(((r.annualNetDisplay / totalAnnualNetDisplay) * 100).toFixed(1))
+          : 0,
+    }))
+    .sort((a, b) => {
+      const ya = a.currentYieldPercent ?? -1;
+      const yb = b.currentYieldPercent ?? -1;
+      return yb - ya || b.annualNetDisplay - a.annualNetDisplay;
+    });
+
+  const payingItems = items.filter((i) => i.currentYieldPercent !== null && i.currentYieldPercent > 0);
+  const topYieldAsset = payingItems[0] ?? null;
+  const topIncomeAsset =
+    payingItems.length > 0
+      ? [...payingItems].sort((a, b) => b.annualNetDisplay - a.annualNetDisplay)[0]
+      : null;
+
+  return {
+    items,
+    weightedAvgYieldPercent:
+      totalValue > 0 ? Number(((totalAnnualGross / totalValue) * 100).toFixed(2)) : 0,
+    topYieldAsset,
+    topIncomeAsset,
+    payingCount: payingItems.length,
+    nonPayingCount: items.length - payingItems.length,
+    totalAnnualNetDisplay,
+  };
+}
+
+function adjustToBusinessDayUtc(year: number, monthIndex: number, rawDay: number): Date {
+  const daysInMonth = new Date(Date.UTC(year, monthIndex, 0)).getUTCDate();
+  const clampedDay = Math.max(1, Math.min(daysInMonth, Math.round(rawDay)));
+  const d = new Date(Date.UTC(year, monthIndex - 1, clampedDay));
+  const dow = d.getUTCDay();
+  if (dow === 6) {
+    // Sâmbătă -> vineri dacă trece de finalul lunii, altfel luni
+    if (clampedDay + 2 <= daysInMonth) d.setUTCDate(clampedDay + 2);
+    else d.setUTCDate(Math.max(1, clampedDay - 1));
+  } else if (dow === 0) {
+    // Duminică -> luni dacă rămâne în lună, altfel vineri
+    if (clampedDay + 1 <= daysInMonth) d.setUTCDate(clampedDay + 1);
+    else d.setUTCDate(Math.max(1, clampedDay - 2));
+  }
+  return d;
+}
+
+function medianDay(days: number[], fallback: number): number {
+  if (days.length === 0) return fallback;
+  const sorted = [...days].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+/**
+ * Generează datele estimate Ex-Dividend și Plată pe un orizont calendaristic (ex: luna curentă + 12 luni)
+ * analizând tiparele istorice (ziua din lună și decalajul ex-date -> pay-date) din istoricul fiecărei companii,
+ * completate cu datele anunțate (`nextExDate` / `nextPayDate`) când există.
+ */
+export function buildHistoricalPatternDividendCalendar(
+  positions: PortfolioPosition[],
+  companiesByTicker: Record<string, CompanyProfile>,
+  displayCurrency: CurrencyCode,
+  taxConfig: DividendTaxConfig = DEFAULT_DIVIDEND_TAX_CONFIG,
+  commissionPercent = 0,
+  referenceDateIso = '2026-12-01',
+  horizonMonths = 12,
+): DividendPatternDateMarker[] {
+  const refDate = new Date(`${referenceDateIso}T00:00:00Z`);
+  const refYear = Number.isNaN(refDate.getTime()) ? 2026 : refDate.getUTCFullYear();
+  const refMonth0 = Number.isNaN(refDate.getTime()) ? 11 : refDate.getUTCMonth();
+
+  const markers: DividendPatternDateMarker[] = [];
+  const seenKeys = new Set<string>();
+
+  const startIso = `${refYear}-${String(refMonth0 + 1).padStart(2, '0')}-01`;
+  const endD = new Date(Date.UTC(refYear, refMonth0 + horizonMonths + 1, 0));
+  const endIso = endD.toISOString().slice(0, 10);
+
+  const pushMarker = (marker: DividendPatternDateMarker) => {
+    if (marker.date < startIso || marker.date > endIso) return;
+    const dedupeKey = `${marker.date}|${marker.type}|${marker.ticker}`;
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    markers.push(marker);
+  };
+
+  for (const pos of positions) {
+    if (pos.quantity <= 0) continue;
+    const company = companiesByTicker[pos.ticker];
+    if (!company || !company.dividend.paysDividend) continue;
+    const { dividend } = company;
+    if (!dividend.annualDividendPerShare || dividend.paymentMonths.length === 0) continue;
+
+    const perPayNative =
+      (pos.quantity * dividend.annualDividendPerShare) / dividend.paymentMonths.length;
+    const grossDisplay = convertCurrency(perPayNative, company.currency, displayCurrency);
+    const fees = calculateNetDividendWithFees(
+      grossDisplay,
+      company.country,
+      taxConfig,
+      commissionPercent,
+    );
+
+    // Extragem tipare din istoricul dividendelor
+    const histPairs = dividend.history.map((h) => {
+      const exD = new Date(`${h.exDate}T00:00:00Z`);
+      const payD = new Date(`${h.payDate}T00:00:00Z`);
+      return {
+        exDate: h.exDate,
+        payDate: h.payDate,
+        exMonth: exD.getUTCMonth() + 1,
+        exDay: exD.getUTCDate(),
+        payMonth: payD.getUTCMonth() + 1,
+        payDay: payD.getUTCDate(),
+        exPriorMonth:
+          exD.getUTCFullYear() < payD.getUTCFullYear() ||
+          (exD.getUTCFullYear() === payD.getUTCFullYear() &&
+            exD.getUTCMonth() < payD.getUTCMonth()),
+      };
+    });
+
+    const fallbackPayDay = medianDay(
+      histPairs.map((p) => p.payDay),
+      15,
+    );
+    const fallbackExDay = medianDay(
+      histPairs.map((p) => p.exDay),
+      dividend.frequency === 'Lunar' ? 30 : 10,
+    );
+    const mostlyPriorMonthEx =
+      histPairs.filter((p) => p.exPriorMonth).length > histPairs.length / 2;
+
+    // 1. Adăugăm datele anunțate explicit dacă se află în fereastră
+    if (dividend.nextExDate) {
+      const d = new Date(`${dividend.nextExDate}T00:00:00Z`);
+      if (!Number.isNaN(d.getTime())) {
+        pushMarker({
+          id: `pat-ex-ann-${company.ticker}-${dividend.nextExDate}`,
+          date: dividend.nextExDate,
+          year: d.getUTCFullYear(),
+          monthIndex: d.getUTCMonth() + 1,
+          dayOfMonth: d.getUTCDate(),
+          type: 'ex_dividend',
+          ticker: company.ticker,
+          companyName: company.name,
+          country: company.country,
+          estimatedGrossDisplay: fees.grossAmount,
+          estimatedNetDisplay: fees.netAmount,
+          basisRo: 'Dată ex-dividend anunțată oficial pentru următoarea distribuție.',
+          historicalRefDate: histPairs[histPairs.length - 1]?.exDate ?? null,
+          confidence: 'anuntat',
+        });
+      }
+    }
+
+    if (dividend.nextPayDate) {
+      const d = new Date(`${dividend.nextPayDate}T00:00:00Z`);
+      if (!Number.isNaN(d.getTime())) {
+        pushMarker({
+          id: `pat-pay-ann-${company.ticker}-${dividend.nextPayDate}`,
+          date: dividend.nextPayDate,
+          year: d.getUTCFullYear(),
+          monthIndex: d.getUTCMonth() + 1,
+          dayOfMonth: d.getUTCDate(),
+          type: 'payment',
+          ticker: company.ticker,
+          companyName: company.name,
+          country: company.country,
+          estimatedGrossDisplay: fees.grossAmount,
+          estimatedNetDisplay: fees.netAmount,
+          basisRo: 'Dată de plată anunțată oficial pentru următoarea distribuție.',
+          historicalRefDate: histPairs[histPairs.length - 1]?.payDate ?? null,
+          confidence: 'anuntat',
+        });
+      }
+    }
+
+    // 2. Proiectăm restul lunilor pe baza tiparului istoric (paymentMonths + istoricul exDate/payDate)
+    for (let offset = 0; offset <= horizonMonths; offset++) {
+      const base = new Date(Date.UTC(refYear, refMonth0 + offset, 15));
+      const payYear = base.getUTCFullYear();
+      const payMonth = base.getUTCMonth() + 1;
+
+      if (!dividend.paymentMonths.includes(payMonth)) continue;
+
+      const monthMatches = histPairs.filter((p) => p.payMonth === payMonth);
+      const refPair = monthMatches[monthMatches.length - 1] ?? null;
+
+      // Dacă nu există deja o plată anunțată în această lună/an pentru ticker, proiectăm din tipar
+      const payYm = `${payYear}-${String(payMonth).padStart(2, '0')}`;
+      const hasAnnouncedPayInMonth =
+        dividend.nextPayDate?.startsWith(payYm) ?? false;
+
+      if (!hasAnnouncedPayInMonth) {
+        const payDayGuess =
+          monthMatches.length > 0
+            ? medianDay(
+                monthMatches.map((m) => m.payDay),
+                fallbackPayDay,
+              )
+            : fallbackPayDay;
+        const payDateObj = adjustToBusinessDayUtc(payYear, payMonth, payDayGuess);
+        const payDateIso = payDateObj.toISOString().slice(0, 10);
+
+        pushMarker({
+          id: `pat-pay-${company.ticker}-${payDateIso}`,
+          date: payDateIso,
+          year: payDateObj.getUTCFullYear(),
+          monthIndex: payDateObj.getUTCMonth() + 1,
+          dayOfMonth: payDateObj.getUTCDate(),
+          type: 'payment',
+          ticker: company.ticker,
+          companyName: company.name,
+          country: company.country,
+          estimatedGrossDisplay: fees.grossAmount,
+          estimatedNetDisplay: fees.netAmount,
+          basisRo: refPair
+            ? `Tipar istoric (${dividend.frequency ?? 'Periodic'}): referință ${refPair.payDate} (ziua ~${payDayGuess}).`
+            : `Tipar istoric (${dividend.frequency ?? 'Periodic'}): plata estimată în jurul zilei ${payDayGuess}.`,
+          historicalRefDate: refPair?.payDate ?? null,
+          confidence: 'istoric',
+        });
+      }
+
+      // Determinăm luna și ziua ex-dividend aferentă acestei plăți
+      const isExPrior = refPair ? refPair.exPriorMonth : mostlyPriorMonthEx;
+      const exMonthDate = new Date(
+        Date.UTC(payYear, payMonth - 1 - (isExPrior ? 1 : 0), 15),
+      );
+      const exYear = exMonthDate.getUTCFullYear();
+      const exMonth = exMonthDate.getUTCMonth() + 1;
+      const exYm = `${exYear}-${String(exMonth).padStart(2, '0')}`;
+      const hasAnnouncedExInMonth = dividend.nextExDate?.startsWith(exYm) ?? false;
+
+      if (!hasAnnouncedExInMonth) {
+        const exDayGuess =
+          monthMatches.length > 0
+            ? medianDay(
+                monthMatches.map((m) => m.exDay),
+                fallbackExDay,
+              )
+            : fallbackExDay;
+        const exDateObj = adjustToBusinessDayUtc(exYear, exMonth, exDayGuess);
+        const exDateIso = exDateObj.toISOString().slice(0, 10);
+
+        pushMarker({
+          id: `pat-ex-${company.ticker}-${exDateIso}`,
+          date: exDateIso,
+          year: exDateObj.getUTCFullYear(),
+          monthIndex: exDateObj.getUTCMonth() + 1,
+          dayOfMonth: exDateObj.getUTCDate(),
+          type: 'ex_dividend',
+          ticker: company.ticker,
+          companyName: company.name,
+          country: company.country,
+          estimatedGrossDisplay: fees.grossAmount,
+          estimatedNetDisplay: fees.netAmount,
+          basisRo: refPair
+            ? `Tipar istoric ex-date (${dividend.frequency ?? 'Periodic'}): referință ${refPair.exDate}.`
+            : `Tipar istoric ex-date: estimat în jurul zilei ${exDayGuess}.`,
+          historicalRefDate: refPair?.exDate ?? null,
+          confidence: 'istoric',
+        });
+      }
+    }
+  }
+
+  return markers.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      (a.type === b.type ? a.ticker.localeCompare(b.ticker) : a.type === 'ex_dividend' ? -1 : 1),
+  );
+}
+
+export interface PortfolioDripSimulationOptions {
+  positions: PortfolioPosition[];
+  companiesByTicker: Record<string, CompanyProfile>;
+  displayCurrency: CurrencyCode;
+  years: 1 | 3 | 5 | 10 | 20;
+  taxConfig?: DividendTaxConfig;
+  commissionPercent?: number;
+  includeTaxesAndFees?: boolean;
+  annualPriceGrowthPercent?: number;
+  annualDividendGrowthPercent?: number;
+}
+
+/**
+ * Simulează efectul de dobândă compusă (DRIP) direct pe deținerile curente din portofoliu,
+ * presupunând că toate dividendele încasate sunt reinvestite automat la prețurile curente de piață
+ * (sau ajustate opțional cu creșterea anuală a prețului și dividendului).
+ */
+export function simulatePortfolioHoldingsDrip(
+  options: PortfolioDripSimulationOptions,
+): PortfolioDripSimulationResult {
+  const {
+    positions,
+    companiesByTicker,
+    displayCurrency,
+    years,
+    taxConfig = DEFAULT_DIVIDEND_TAX_CONFIG,
+    commissionPercent = 0,
+    includeTaxesAndFees = true,
+    annualPriceGrowthPercent = 0,
+    annualDividendGrowthPercent = 0,
+  } = options;
+
+  const safeYears = Math.max(1, Math.round(years));
+  const priceGrowth = annualPriceGrowthPercent / 100;
+  const divGrowth = annualDividendGrowthPercent / 100;
+
+  interface HoldingState {
+    ticker: string;
+    companyName: string;
+    paysDividend: boolean;
+    safePrice: number;
+    initialShares: number;
+    sharesWithDrip: number;
+    cashWithoutDrip: number;
+    dps0Display: number;
+    payoutsPerYear: number;
+    netFactor: number;
+    initialValueDisplay: number;
+    initialAnnualDividendDisplay: number;
+    lastAnnualDivWithDrip: number;
+  }
+
+  const states: HoldingState[] = [];
+  for (const pos of positions) {
+    if (pos.quantity <= 0) continue;
+    const company = companiesByTicker[pos.ticker];
+    const priceRaw = company
+      ? convertCurrency(company.currentPrice, company.currency, displayCurrency)
+      : pos.marketValueDisplay / pos.quantity;
+    const safePrice =
+      priceRaw > 0 ? priceRaw : Math.max(0.01, pos.marketValueDisplay / pos.quantity);
+
+    const pays = Boolean(
+      company?.dividend.paysDividend &&
+        company.dividend.annualDividendPerShare !== null &&
+        company.dividend.annualDividendPerShare > 0,
+    );
+    const dps0Display =
+      pays && company && company.dividend.annualDividendPerShare !== null
+        ? convertCurrency(company.dividend.annualDividendPerShare, company.currency, displayCurrency)
+        : 0;
+    const payoutsPerYear =
+      pays && company ? Math.max(1, company.dividend.paymentMonths.length || 4) : 0;
+
+    const netFactor =
+      pays && includeTaxesAndFees
+        ? calculateNetDividendWithFees(
+            100,
+            company?.country ?? pos.country,
+            taxConfig,
+            commissionPercent,
+          ).netAmount / 100
+        : 1;
+
+    const initialValueDisplay = pos.quantity * safePrice;
+    const initialAnnualDividendDisplay = pays ? pos.quantity * dps0Display * netFactor : 0;
+
+    states.push({
+      ticker: pos.ticker,
+      companyName: pos.companyName,
+      paysDividend: pays,
+      safePrice,
+      initialShares: pos.quantity,
+      sharesWithDrip: pos.quantity,
+      cashWithoutDrip: 0,
+      dps0Display,
+      payoutsPerYear,
+      netFactor,
+      initialValueDisplay,
+      initialAnnualDividendDisplay,
+      lastAnnualDivWithDrip: initialAnnualDividendDisplay,
+    });
+  }
+
+  const initialPortfolioValue = Number(
+    states.reduce((s, st) => s + st.initialValueDisplay, 0).toFixed(2),
+  );
+  const initialAnnualDividend = Number(
+    states.reduce((s, st) => s + st.initialAnnualDividendDisplay, 0).toFixed(2),
+  );
+
+  const yearlyRows: DripYearRow[] = [];
+
+  for (let y = 1; y <= safeYears; y++) {
+    let totalWithoutDrip = 0;
+    let totalWithDrip = 0;
+    let totalAnnualDivWithDrip = 0;
+    let totalShares = 0;
+
+    for (const st of states) {
+      const priceY = Math.max(0.01, st.safePrice * Math.pow(1 + priceGrowth, y));
+
+      if (st.paysDividend && st.payoutsPerYear > 0) {
+        const dpsY = st.dps0Display * Math.pow(1 + divGrowth, y);
+        const perPeriodDpsNet = (dpsY / st.payoutsPerYear) * st.netFactor;
+
+        let annualDivWithDrip = 0;
+        for (let p = 0; p < st.payoutsPerYear; p++) {
+          const periodDiv = st.sharesWithDrip * perPeriodDpsNet;
+          st.sharesWithDrip += periodDiv / priceY;
+          annualDivWithDrip += periodDiv;
+        }
+
+        const annualDivWithoutDrip = st.initialShares * dpsY * st.netFactor;
+        st.cashWithoutDrip += annualDivWithoutDrip;
+        st.lastAnnualDivWithDrip = annualDivWithDrip;
+
+        totalAnnualDivWithDrip += annualDivWithDrip;
+        totalWithoutDrip += st.initialShares * priceY + st.cashWithoutDrip;
+        totalWithDrip += st.sharesWithDrip * priceY;
+      } else {
+        totalWithoutDrip += st.initialShares * priceY;
+        totalWithDrip += st.sharesWithDrip * priceY;
+      }
+
+      totalShares += st.sharesWithDrip;
+    }
+
+    yearlyRows.push({
+      year: y,
+      withoutDripValue: Number(totalWithoutDrip.toFixed(2)),
+      withDripValue: Number(totalWithDrip.toFixed(2)),
+      annualDividendWithDrip: Number(totalAnnualDivWithDrip.toFixed(2)),
+      totalShares: Number(totalShares.toFixed(4)),
+      totalContributed: initialPortfolioValue,
+    });
+  }
+
+  const finalPriceMultiplier = Math.pow(1 + priceGrowth, safeYears);
+  const holdings: PortfolioDripHoldingResult[] = states
+    .map((st) => {
+      const finalPrice = Math.max(0.01, st.safePrice * finalPriceMultiplier);
+      const finalValueWithoutDrip = Number(
+        (st.initialShares * finalPrice + st.cashWithoutDrip).toFixed(2),
+      );
+      const finalValueWithDrip = Number((st.sharesWithDrip * finalPrice).toFixed(2));
+      const dripCompoundBonusDisplay = Number(
+        Math.max(0, finalValueWithDrip - finalValueWithoutDrip).toFixed(2),
+      );
+      const dripCompoundBonusPercent =
+        finalValueWithoutDrip > 0
+          ? Number(((dripCompoundBonusDisplay / finalValueWithoutDrip) * 100).toFixed(2))
+          : 0;
+      const addedSharesFromDrip = Number(
+        Math.max(0, st.sharesWithDrip - st.initialShares).toFixed(4),
+      );
+      const effectiveYieldPercent =
+        st.safePrice > 0
+          ? Number((((st.dps0Display * st.netFactor) / st.safePrice) * 100).toFixed(2))
+          : 0;
+
+      return {
+        ticker: st.ticker,
+        companyName: st.companyName,
+        paysDividend: st.paysDividend,
+        currentPriceDisplay: Number(st.safePrice.toFixed(2)),
+        initialShares: Number(st.initialShares.toFixed(4)),
+        finalSharesWithDrip: Number(st.sharesWithDrip.toFixed(4)),
+        addedSharesFromDrip,
+        payoutsPerYear: st.payoutsPerYear,
+        effectiveYieldPercent,
+        initialValueDisplay: Number(st.initialValueDisplay.toFixed(2)),
+        finalValueWithoutDrip,
+        finalValueWithDrip,
+        dripCompoundBonusDisplay,
+        dripCompoundBonusPercent,
+        initialAnnualDividendDisplay: Number(st.initialAnnualDividendDisplay.toFixed(2)),
+        finalAnnualDividendWithDripDisplay: Number(st.lastAnnualDivWithDrip.toFixed(2)),
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.dripCompoundBonusDisplay - a.dripCompoundBonusDisplay ||
+        b.finalValueWithDrip - a.finalValueWithDrip,
+    );
+
+  const lastRow = yearlyRows[yearlyRows.length - 1];
+  const finalWithoutDripValue = lastRow ? lastRow.withoutDripValue : initialPortfolioValue;
+  const finalWithDripValue = lastRow ? lastRow.withDripValue : initialPortfolioValue;
+  const dripCompoundBonusValue = Number(
+    Math.max(0, finalWithDripValue - finalWithoutDripValue).toFixed(2),
+  );
+  const dripCompoundBonusPercent =
+    finalWithoutDripValue > 0
+      ? Number(((dripCompoundBonusValue / finalWithoutDripValue) * 100).toFixed(2))
+      : 0;
+
+  const payingHoldingsCount = holdings.filter((h) => h.paysDividend).length;
+
+  return {
+    years: safeYears,
+    includeTaxesAndFees,
+    annualPriceGrowthPercent,
+    annualDividendGrowthPercent,
+    initialPortfolioValue,
+    finalWithoutDripValue,
+    finalWithDripValue,
+    dripCompoundBonusValue,
+    dripCompoundBonusPercent,
+    initialAnnualDividend,
+    finalAnnualDividendWithDrip: lastRow ? lastRow.annualDividendWithDrip : initialAnnualDividend,
+    payingHoldingsCount,
+    nonPayingHoldingsCount: holdings.length - payingHoldingsCount,
+    yearlyRows,
+    holdings,
+  };
+}
+
+
